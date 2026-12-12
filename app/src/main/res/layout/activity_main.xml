@@ -20,7 +20,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Shin OVO Client v2.3"
+                android:text="Shin OVO Client v2.4"
                 android:textColor="#F8FAFC"
                 android:textSize="22sp"
                 android:textStyle="bold" />
@@ -90,6 +90,15 @@
                 android:text="3. Tarik Sesi Aktif dari APK OVO Resmi"
                 android:textColor="#0F172A"
                 android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnInspectFolder"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#475569"
+                android:text="4. Cek Struktur &amp; Kunci 1 Folder Backup"
+                android:textColor="#F8FAFC" />
 
             <Button
                 android:id="@+id/btnManualToken"

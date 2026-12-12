@@ -1,6 +1,9 @@
 package com.shin.ovovault
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
@@ -8,6 +11,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +57,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val inspectFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            tvStatus.text = "Status: Menganalisis struktur & kunci folder backup..."
+            executor.execute {
+                val report = VaultStorage.inspectSingleBackupFolder(uri)
+                runOnUiThread {
+                    tvStatus.text = "Status: Analisis folder selesai."
+                    val scroll = ScrollView(this)
+                    val tv = TextView(this).apply {
+                        text = report
+                        setPadding(40, 24, 40, 24)
+                        textSize = 12f
+                    }
+                    scroll.addView(tv)
+                    AlertDialog.Builder(this)
+                        .setTitle("Struktur & Kunci Backup")
+                        .setView(scroll)
+                        .setPositiveButton("Salin Laporan") { _, _ ->
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("OVO Backup Report", report))
+                            Toast.makeText(this, "Laporan disalin ke clipboard!", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Tutup", null)
+                        .show()
+                }
+            }
+        }
+    }
+
     private val restoreSingleFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             tvStatus.text = "Status: Memulihkan folder backup ke ovo.id..."
@@ -68,7 +101,7 @@ class MainActivity : AppCompatActivity() {
 
     private val pickBackupFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            tvStatus.text = "Status: Memindai token (.xml, .db, .json) dari folder backup..."
+            tvStatus.text = "Status: Memindai arsip & token secara rekursif..."
             executor.execute {
                 val summary = VaultStorage.importTokensFromBackupFolder(this, uri)
                 runOnUiThread {
@@ -137,6 +170,14 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnHarvestOfficial).setOnClickListener {
             showHarvestOfficialDialog()
+        }
+
+        findViewById<Button>(R.id.btnInspectFolder).setOnClickListener {
+            try {
+                inspectFolderLauncher.launch(null)
+            } catch (e: Exception) {
+                tvStatus.text = "Status: Gagal buka pemilih folder (${e.message})"
+            }
         }
 
         findViewById<Button>(R.id.btnManualToken).setOnClickListener { showManualTokenDialog() }

@@ -289,6 +289,43 @@ object VaultStorage {
         return candidates.firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
     }
 
+    private fun buildRecursiveExtractSnippet(qSourceDir: String, stageDir: String): String {
+        return """
+            BB=""
+            for b in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
+                if [ -x "${'$'}b" ]; then BB="${'$'}b"; break; fi
+            done
+            rm -rf "$stageDir" && mkdir -p "$stageDir"
+            find $qSourceDir -maxdepth 4 -type f 2>/dev/null | while IFS= read -r f; do
+                case "${'$'}f" in
+                    *.tar.zst|*.zst)
+                        if command -v zstd >/dev/null 2>&1; then
+                            zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                        elif [ -n "${'$'}BB" ]; then
+                            "${'$'}BB" zstd -dc "${'$'}f" 2>/dev/null | "${'$'}BB" tar -xf - -C "$stageDir" 2>/dev/null
+                        fi
+                        ;;
+                    *.tar.gz|*.tgz)
+                        tar -xzf "${'$'}f" -C "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xzf "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        ;;
+                    *.tar.lz4|*.lz4)
+                        if command -v lz4 >/dev/null 2>&1; then
+                            lz4 -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                        elif [ -n "${'$'}BB" ]; then
+                            "${'$'}BB" lz4 -dc "${'$'}f" 2>/dev/null | "${'$'}BB" tar -xf - -C "$stageDir" 2>/dev/null
+                        fi
+                        ;;
+                    *.tar)
+                        tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        ;;
+                    *.zip)
+                        unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" unzip -qo "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        ;;
+                esac
+            done
+        """.trimIndent()
+    }
+
     private fun unescapeXmlText(raw: String): String {
         return raw
             .replace("&quot;", "\"")
@@ -317,7 +354,7 @@ object VaultStorage {
         for ((rawKey, rawVal) in pairs) {
             val k = rawKey.lowercase()
             val v = rawVal.trim()
-            if ((k.contains("refresh") || k == "rt" || k == "r_token") && v.length >= 16) {
+            if ((k.contains("refresh") || k == "rt" || k == "r_token" || k.contains("renew")) && v.length >= 16) {
                 explicitRefresh = v
             }
             if ((k.contains("auth_token") || k.contains("access_token") || k == "token" || k == "user_token" || k == "jwt") && v.length > 20) {
@@ -368,7 +405,67 @@ object VaultStorage {
         )
     }
 
-    // Restore 1 folder backup akun langsung ke /data/data/ovo.id agar APK resmi auto-refresh sesi tanpa OTP
+    fun inspectSingleBackupFolder(folderUri: Uri): String {
+        val srcPath = resolveTreeUriToPath(folderUri)
+            ?: return "Gagal membaca path folder."
+        val qSrc = escapeSingleQuotes(srcPath)
+        val stageDir = "/data/local/tmp/shin_inspect_stage"
+        val extractSnippet = buildRecursiveExtractSnippet(qSrc, stageDir)
+
+        val cmd = """
+            $extractSnippet
+            echo "=== FILE DALAM FOLDER ==="
+            find $qSrc -maxdepth 4 -type f 2>/dev/null | sed "s|$srcPath/||" | head -n 30
+            echo "=== FILE HASIL EKSTRAK ==="
+            find "$stageDir" -maxdepth 5 -type f 2>/dev/null | sed "s|$stageDir/||" | head -n 30
+            echo "=== DATA TERBACA ==="
+            find $qSrc "$stageDir" -maxdepth 6 -type f -size -2M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' 2>/dev/null | while IFS= read -r f; do
+                tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+                echo ""
+            done
+            rm -rf "$stageDir"
+        """.trimIndent()
+
+        val (_, out) = runRootCommand(cmd)
+        val parts = out.split("=== DATA TERBACA ===")
+        val fileTree = parts.firstOrNull()?.trim() ?: "-"
+        val rawDump = unescapeXmlText(parts.getOrNull(1) ?: "")
+
+        val xmlKeys = Regex("""<string name="([^"]+)">([^<]*)</string>""")
+            .findAll(rawDump)
+            .map { "${it.groupValues[1]} (len=${it.groupValues[2].length})" }
+            .distinct()
+            .take(40)
+            .toList()
+
+        val jsonKeys = Regex(""""([^"]+)"\s*:\s*"([^"]*)"""")
+            .findAll(rawDump)
+            .map { "${it.groupValues[1]} (len=${it.groupValues[2].length})" }
+            .distinct()
+            .take(40)
+            .toList()
+
+        val jwtCount = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
+            .findAll(rawDump)
+            .map { it.value }
+            .distinct()
+            .filterNot { isLikelyThirdPartyJwt(it) }
+            .count()
+
+        return buildString {
+            appendLine("Folder: $srcPath")
+            appendLine("JWT OVO terdeteksi: $jwtCount")
+            appendLine()
+            appendLine(fileTree)
+            appendLine()
+            appendLine("=== XML KEYS ===")
+            appendLine(if (xmlKeys.isEmpty()) "(tidak ada)" else xmlKeys.joinToString("\n"))
+            appendLine()
+            appendLine("=== JSON KEYS ===")
+            appendLine(if (jsonKeys.isEmpty()) "(tidak ada)" else jsonKeys.joinToString("\n"))
+        }
+    }
+
     fun restoreFolderToOfficialOvo(context: Context, folderUri: Uri): Pair<Boolean, String> {
         val srcPath = resolveTreeUriToPath(folderUri)
             ?: return Pair(false, "Gagal membaca path folder backup.")
@@ -380,35 +477,16 @@ object VaultStorage {
         val qSrc = escapeSingleQuotes(srcPath)
         val qTarget = escapeSingleQuotes(targetDir)
         val stageDir = "/data/local/tmp/shin_ovo_restore_stage"
+        val extractSnippet = buildRecursiveExtractSnippet(qSrc, stageDir)
 
         val restoreCmd = """
             am force-stop ovo.id && \
             pm clear ovo.id >/dev/null 2>&1 && \
-            rm -rf "$stageDir" && mkdir -p "$stageDir" && \
-            for f in $qSrc/*.tar.gz $qSrc/*.tgz $qSrc/*.tar; do
-                [ -f "${'$'}f" ] && tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null
-            done; \
-            for f in $qSrc/*.tar.zst $qSrc/*.zst; do
-                if [ -f "${'$'}f" ]; then
-                    if command -v zstd >/dev/null 2>&1; then
-                        zstd -dc "${'$'}f" | tar -xf - -C "$stageDir" 2>/dev/null
-                    elif [ -x /data/adb/magisk/busybox ]; then
-                        /data/adb/magisk/busybox zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
-                    fi
-                fi
-            done; \
-            for f in $qSrc/*.zip; do
-                if [ -f "${'$'}f" ]; then
-                    unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || /data/adb/magisk/busybox unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null
-                fi
-            done; \
+            $extractSnippet
             for sub in shared_prefs databases files; do
-                if [ -d $qSrc/${'$'}sub ]; then
-                    rm -rf $qTarget/${'$'}sub && cp -a $qSrc/${'$'}sub $qTarget/
-                elif [ -d "$stageDir/${'$'}sub" ]; then
-                    rm -rf $qTarget/${'$'}sub && cp -a "$stageDir/${'$'}sub" $qTarget/
-                elif [ -d "$stageDir/data/data/ovo.id/${'$'}sub" ]; then
-                    rm -rf $qTarget/${'$'}sub && cp -a "$stageDir/data/data/ovo.id/${'$'}sub" $qTarget/
+                found_sub=${'$'}(find $qSrc "$stageDir" -maxdepth 5 -type d -name "${'$'}sub" 2>/dev/null | head -n 1)
+                if [ -n "${'$'}found_sub" ]; then
+                    rm -rf $qTarget/${'$'}sub && cp -a "${'$'}found_sub" $qTarget/
                 fi
             done; \
             uid=${'$'}(stat -c '%u' $qTarget 2>/dev/null); \
@@ -423,7 +501,7 @@ object VaultStorage {
         val (code, out) = runRootCommand(restoreCmd)
         val folderName = srcPath.substringAfterLast("/")
         return if (code == 0) {
-            Pair(true, "Backup '$folderName' dipulihkan ke ovo.id! Tunggu OVO terbuka & refresh otomatis, lalu tekan 'Tarik Sesi Baru'.")
+            Pair(true, "Backup '$folderName' dipulihkan ke ovo.id! Tunggu OVO terbuka & refresh otomatis, lalu tekan '3. Tarik Sesi Aktif'.")
         } else {
             Pair(false, "Gagal restore ke ovo.id: $out")
         }
@@ -491,30 +569,14 @@ object VaultStorage {
         for (subDir in out.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
             val label = subDir.substringAfterLast("/")
             val qSub = escapeSingleQuotes(subDir)
+            val extractSnippet = buildRecursiveExtractSnippet(qSub, stageDir)
 
             val extractAndReadCmd = """
-                rm -rf "$stageDir" && mkdir -p "$stageDir" && \
-                for f in $qSub/*.tar.gz $qSub/*.tgz $qSub/*.tar; do
-                    [ -f "${'$'}f" ] && tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null
-                done; \
-                for f in $qSub/*.tar.zst $qSub/*.zst; do
-                    if [ -f "${'$'}f" ]; then
-                        if command -v zstd >/dev/null 2>&1; then
-                            zstd -dc "${'$'}f" | tar -xf - -C "$stageDir" 2>/dev/null
-                        elif [ -x /data/adb/magisk/busybox ]; then
-                            /data/adb/magisk/busybox zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
-                        fi
-                    fi
-                done; \
-                for f in $qSub/*.zip; do
-                    if [ -f "${'$'}f" ]; then
-                        unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || /data/adb/magisk/busybox unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null
-                    fi
-                done; \
-                find $qSub "$stageDir" -maxdepth 6 \( -name '*.xml' -o -name '*.db' -o -name '*.json' -o -name '*.preferences_pb' \) -type f 2>/dev/null | while IFS= read -r f; do
+                $extractSnippet
+                find $qSub "$stageDir" -maxdepth 6 -type f -size -3M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' ! -name '*.tar*' ! -name '*.zst' ! -name '*.zip' ! -name '*.lz4' 2>/dev/null | while IFS= read -r f; do
                     tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
                     echo ""
-                done; \
+                done
                 rm -rf "$stageDir"
             """.trimIndent()
 
