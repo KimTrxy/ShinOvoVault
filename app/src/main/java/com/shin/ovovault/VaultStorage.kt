@@ -68,6 +68,14 @@ object VaultStorage {
             .firstOrNull { it.isNotBlank() }
     }
 
+    fun isTokenExpiringSoon(jwt: String, thresholdMinutes: Long = 720L): Boolean {
+        val claims = decodeJwtClaims(jwt) ?: return false
+        val exp = claims.optLong("exp", 0L)
+        if (exp <= 0L) return false
+        val remainingMillis = (exp * 1000L) - System.currentTimeMillis()
+        return remainingMillis < (thresholdMinutes * 60_000L)
+    }
+
     fun getTokenExpiryStatus(jwt: String): Pair<Boolean, String> {
         val claims = decodeJwtClaims(jwt) ?: return Pair(false, "Token Non-JWT")
         val exp = claims.optLong("exp", 0L)
@@ -144,6 +152,37 @@ object VaultStorage {
         }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
+    }
+
+    fun exportAccountsJson(context: Context): String {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ACCOUNTS, "[]") ?: "[]"
+    }
+
+    fun importAccountsJson(context: Context, rawJson: String): Int {
+        val arr = JSONArray(rawJson.trim())
+        var count = 0
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val token = obj.optString("authToken", "")
+            if (token.isBlank()) continue
+            upsertAccount(
+                context,
+                OvoAccount(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    label = obj.optString("label", "Akun_${i + 1}"),
+                    phone = obj.optString("phone", "-"),
+                    deviceId = obj.optString("deviceId", UUID.randomUUID().toString()),
+                    authToken = token,
+                    refreshToken = obj.optString("refreshToken", ""),
+                    ovoCash = obj.optString("ovoCash", "Rp -"),
+                    ovoPoints = obj.optString("ovoPoints", "0"),
+                    lastUpdated = obj.optLong("lastUpdated", 0L)
+                )
+            )
+            count++
+        }
+        return count
     }
 
     fun upsertAccount(context: Context, account: OvoAccount) {
@@ -290,7 +329,6 @@ object VaultStorage {
                 if (k.contains("device") && v.length >= 16) explicitDevId = v
             }
 
-            // Ambil semua JWT non-SDK dan urutkan dari exp PALING BARU (descending)
             val candidateJwts = jwtRegex.findAll(xmlDump)
                 .map { it.value }
                 .distinct()

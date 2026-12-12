@@ -11,8 +11,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -58,9 +64,38 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val exportJsonLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(VaultStorage.exportAccountsJson(this).toByteArray(Charsets.UTF_8))
+                }
+                tvStatus.text = "Status: Backup token JSON berhasil disimpan!"
+                Toast.makeText(this, "Backup JSON tersimpan!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                tvStatus.text = "Status: Gagal simpan JSON (${e.message})"
+            }
+        }
+    }
+
+    private val importJsonLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            try {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: "[]"
+                val count = VaultStorage.importAccountsJson(this, text)
+                tvStatus.text = "Status: $count akun berhasil dipulihkan dari JSON!"
+                refreshAccountList()
+            } catch (e: Exception) {
+                tvStatus.text = "Status: Gagal baca JSON (${e.message})"
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        scheduleKeepAliveWorker()
 
         tvStatus = findViewById(R.id.tvStatus)
         tvActiveAccount = findViewById(R.id.tvActiveAccount)
@@ -69,6 +104,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnApiConfig).setOnClickListener { showApiConfigDialog() }
         findViewById<Button>(R.id.btnManualToken).setOnClickListener { showManualTokenDialog() }
         findViewById<Button>(R.id.btnImportFolder).setOnClickListener { pickBackupFolderLauncher.launch(null) }
+        findViewById<Button>(R.id.btnExportJson).setOnClickListener { exportJsonLauncher.launch("shin_ovo_tokens.json") }
+        findViewById<Button>(R.id.btnImportJson).setOnClickListener { importJsonLauncher.launch("application/json") }
         findViewById<Button>(R.id.btnPickQris).setOnClickListener { pickQrisLauncher.launch("image/*") }
 
         findViewById<Button>(R.id.btnCheckAllBalances).setOnClickListener {
@@ -78,26 +115,43 @@ class MainActivity : AppCompatActivity() {
                 var okCount = 0
                 var failCount = 0
                 accounts.forEachIndexed { idx, acc ->
-                    runOnUiThread { tvStatus.text = "Status: Mengecek saldo (${idx + 1}/${accounts.size}) ${acc.label}..." }
+                    runOnUiThread { tvStatus.text = "Status: Refresh & cek saldo (${idx + 1}/${accounts.size}) ${acc.label}..." }
                     val (ok, cash, pts) = OvoApiClient.fetchBalance(this, acc)
                     if (ok) {
                         okCount++
+                        val latest = VaultStorage.getAccounts(this).find { it.id == acc.id } ?: acc
                         VaultStorage.upsertAccount(
                             this,
-                            acc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                            latest.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
                         )
                     } else {
                         failCount++
                     }
                 }
                 runOnUiThread {
-                    tvStatus.text = "Status: Cek massal selesai — Aktif: $okCount | Gagal/Expired: $failCount"
+                    tvStatus.text = "Status: Selesai — Aktif: $okCount | Gagal/Expired: $failCount"
                     refreshAccountList()
                 }
             }
         }
 
         refreshAccountList()
+    }
+
+    private fun scheduleKeepAliveWorker() {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val workReq = PeriodicWorkRequestBuilder<TokenKeepAliveWorker>(6, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "shin_ovo_token_keepalive",
+            ExistingPeriodicWorkPolicy.KEEP,
+            workReq
+        )
     }
 
     private fun refreshAccountList() {
@@ -122,6 +176,7 @@ class MainActivity : AppCompatActivity() {
         for (acc in accounts) {
             val isActive = acc.id == activeAcc?.id
             val (isExpired, expStatus) = VaultStorage.getTokenExpiryStatus(acc.authToken)
+            val hasRefresh = acc.refreshToken.isNotBlank()
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -143,7 +198,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             val tokenInfoTv = TextView(this).apply {
-                text = "Sesi: $expStatus"
+                val refTag = if (hasRefresh) " | Auto-Refresh: Siap" else " | Tanpa RefreshToken"
+                text = "Sesi: $expStatus$refTag"
                 setTextColor(if (isExpired) Color.parseColor("#F87171") else Color.parseColor("#94A3B8"))
                 textSize = 12f
                 setPadding(0, 4, 0, 4)
@@ -163,13 +219,14 @@ class MainActivity : AppCompatActivity() {
                 setBackgroundColor(Color.parseColor("#2563EB"))
                 setTextColor(Color.WHITE)
                 setOnClickListener {
-                    tvStatus.text = "Status: Mengambil saldo ${acc.label}..."
+                    tvStatus.text = "Status: Memperbarui sesi & saldo ${acc.label}..."
                     executor.execute {
                         val (ok, cash, pts) = OvoApiClient.fetchBalance(this@MainActivity, acc)
                         if (ok) {
+                            val latest = VaultStorage.getAccounts(this@MainActivity).find { it.id == acc.id } ?: acc
                             VaultStorage.upsertAccount(
                                 this@MainActivity,
-                                acc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                                latest.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
                             )
                         }
                         runOnUiThread {
@@ -231,12 +288,14 @@ class MainActivity : AppCompatActivity() {
         val etManualLabel = EditText(this).apply { hint = "Label akun (cth: akun_utama)" }
         val etManualPhone = EditText(this).apply { hint = "Nomor HP (opsional)" }
         val etManualDeviceId = EditText(this).apply { hint = "Device-Id (kosongkan jika otomatis dari JWT)" }
-        val etManualToken = EditText(this).apply { hint = "Authorization / JWT Token (eyJ...)" }
+        val etManualToken = EditText(this).apply { hint = "Auth Token (eyJ...)" }
+        val etManualRefresh = EditText(this).apply { hint = "Refresh Token (opsional, agar tidak kedaluwarsa)" }
 
         layout.addView(etManualLabel)
         layout.addView(etManualPhone)
         layout.addView(etManualDeviceId)
         layout.addView(etManualToken)
+        layout.addView(etManualRefresh)
 
         AlertDialog.Builder(this)
             .setTitle("Tambah Akun via Token")
@@ -244,20 +303,22 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Simpan & Cek Saldo") { _, _ ->
                 val token = etManualToken.text.toString().removePrefix("Bearer ").trim()
                 if (token.isBlank()) {
-                    Toast.makeText(this, "Token wajib diisi!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Auth Token wajib diisi!", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val devId = etManualDeviceId.text.toString().trim()
                     .ifBlank { VaultStorage.extractDeviceIdFromJwt(token) ?: UUID.randomUUID().toString() }
                 val phone = etManualPhone.text.toString().trim().ifBlank { "-" }
                 val label = etManualLabel.text.toString().trim().ifBlank { "Akun_Token" }
+                val refTok = etManualRefresh.text.toString().removePrefix("Bearer ").trim()
 
                 val acc = OvoAccount(
                     id = UUID.randomUUID().toString(),
                     label = label,
                     phone = phone,
                     deviceId = devId,
-                    authToken = token
+                    authToken = token,
+                    refreshToken = refTok
                 )
                 VaultStorage.upsertAccount(this, acc)
                 VaultStorage.setActiveAccountId(this, acc.id)
@@ -266,9 +327,10 @@ class MainActivity : AppCompatActivity() {
                 executor.execute {
                     val (ok, cash, pts) = OvoApiClient.fetchBalance(this, acc)
                     if (ok) {
+                        val latest = VaultStorage.getAccounts(this).find { it.id == acc.id } ?: acc
                         VaultStorage.upsertAccount(
                             this,
-                            acc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                            latest.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
                         )
                     }
                     runOnUiThread {
@@ -325,9 +387,10 @@ class MainActivity : AppCompatActivity() {
                     if (ok) {
                         val (balOk, cash, pts) = OvoApiClient.fetchBalance(this, account)
                         if (balOk) {
+                            val latest = VaultStorage.getAccounts(this).find { it.id == account.id } ?: account
                             VaultStorage.upsertAccount(
                                 this,
-                                account.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                                latest.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
                             )
                         }
                     }

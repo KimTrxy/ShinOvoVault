@@ -41,7 +41,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="16dp"
-            android:text="Status: Siap cek saldo &amp; transaksi mandiri"
+            android:text="Status: Auto-refresh sesi aktif (tiap 6 jam)"
             android:textColor="#94A3B8"
             android:textIsSelectable="true"
             android:textSize="13sp" />
@@ -57,7 +57,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Tambah / Impor Akun OVO"
+                android:text="Tambah / Cadangkan Akun OVO"
                 android:textColor="#F59E0B"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -80,6 +80,32 @@
                 android:backgroundTint="#0284C7"
                 android:text="Input Token &amp; Device ID Manual"
                 android:textColor="#FFFFFF" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnExportJson"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:backgroundTint="#334155"
+                    android:text="Backup JSON"
+                    android:textColor="#F8FAFC" />
+
+                <Button
+                    android:id="@+id/btnImportJson"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#334155"
+                    android:text="Restore JSON"
+                    android:textColor="#F8FAFC" />
+            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
@@ -139,7 +165,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:backgroundTint="#F59E0B"
-                android:text="Cek Semua Saldo"
+                android:text="Refresh &amp; Cek Semua"
                 android:textColor="#0F172A"
                 android:textSize="12sp"
                 android:textStyle="bold" />

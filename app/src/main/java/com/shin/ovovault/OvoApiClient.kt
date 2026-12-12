@@ -45,26 +45,45 @@ object OvoApiClient {
         return builder
     }
 
-    private fun refreshTokenIfPossible(context: Context, account: OvoAccount): OvoAccount? {
+    fun refreshTokenIfPossible(context: Context, account: OvoAccount): OvoAccount? {
         val ref = account.refreshToken.removePrefix("Bearer ").trim()
         if (ref.isBlank()) return null
 
         val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(account.authToken) ?: account.deviceId
         val baseUrl = VaultStorage.getBaseUrl(context)
-        val urls = listOf(
-            "$baseUrl/v3.0/api/auth/customer/refreshToken",
-            "https://agw.ovo.id/v3.0/api/auth/customer/refreshToken"
-        ).distinct()
 
-        val body = JSONObject().apply {
-            put("refresh_token", ref)
-            put("device_id", effectiveDevId)
-        }
+        data class RefreshVariant(val url: String, val body: JSONObject, val useBearer: Boolean)
+        val variants = listOf(
+            RefreshVariant(
+                "$baseUrl/v3.0/api/auth/customer/refreshToken",
+                JSONObject().apply {
+                    put("refresh_token", ref)
+                    put("device_id", effectiveDevId)
+                },
+                true
+            ),
+            RefreshVariant(
+                "https://agw.ovo.id/v3.0/api/auth/customer/refreshToken",
+                JSONObject().apply {
+                    put("refresh_token", ref)
+                    put("device_id", effectiveDevId)
+                },
+                true
+            ),
+            RefreshVariant(
+                "$baseUrl/v2.0/api/auth/customer/refreshToken",
+                JSONObject().apply {
+                    put("refreshToken", ref)
+                    put("deviceId", effectiveDevId)
+                },
+                false
+            )
+        )
 
-        for (url in urls) {
-            val req = buildHeaders(context, effectiveDevId, ref, useBearerPrefix = true)
-                .url(url)
-                .post(body.toString().toRequestBody(JSON_MEDIA))
+        for (v in variants) {
+            val req = buildHeaders(context, effectiveDevId, ref, useBearerPrefix = v.useBearer)
+                .url(v.url)
+                .post(v.body.toString().toRequestBody(JSON_MEDIA))
                 .build()
 
             try {
@@ -72,10 +91,18 @@ object OvoApiClient {
                     if (res.isSuccessful) {
                         val j = JSONObject(res.body?.string() ?: "")
                         val d = j.optJSONObject("data") ?: j
-                        val newAuth = d.optString("auth_token").ifBlank { d.optString("access_token") }
-                        val newRef = d.optString("refresh_token").ifBlank { ref }
+                        val newAuth = d.optString("auth_token")
+                            .ifBlank { d.optString("access_token") }
+                            .ifBlank { d.optString("token") }
+                        val newRef = d.optString("refresh_token")
+                            .ifBlank { d.optString("refreshToken") }
+                            .ifBlank { ref }
                         if (newAuth.isNotBlank()) {
-                            val updated = account.copy(deviceId = effectiveDevId, authToken = newAuth, refreshToken = newRef)
+                            val updated = account.copy(
+                                deviceId = effectiveDevId,
+                                authToken = newAuth,
+                                refreshToken = newRef
+                            )
                             VaultStorage.upsertAccount(context, updated)
                             return updated
                         }
@@ -87,7 +114,13 @@ object OvoApiClient {
     }
 
     fun fetchBalance(context: Context, account: OvoAccount): Triple<Boolean, String, String> {
-        val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(account.authToken) ?: account.deviceId
+        val currentAcc = if (VaultStorage.isTokenExpiringSoon(account.authToken, 720L)) {
+            refreshTokenIfPossible(context, account) ?: account
+        } else {
+            account
+        }
+
+        val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(currentAcc.authToken) ?: currentAcc.deviceId
         val customBase = VaultStorage.getBaseUrl(context)
 
         data class Attempt(val label: String, val url: String, val bearer: Boolean)
@@ -102,7 +135,7 @@ object OvoApiClient {
         var lastSummary = ""
 
         for (att in attempts) {
-            val req = buildHeaders(context, effectiveDevId, account.authToken, useBearerPrefix = att.bearer)
+            val req = buildHeaders(context, effectiveDevId, currentAcc.authToken, useBearerPrefix = att.bearer)
                 .url(att.url)
                 .get()
                 .build()
@@ -111,7 +144,7 @@ object OvoApiClient {
                 client.newCall(req).execute().use { res ->
                     val str = res.body?.string() ?: ""
                     if (res.isSuccessful) {
-                        return parseWalletResponse(str, account.ovoPoints)
+                        return parseWalletResponse(str, currentAcc.ovoPoints)
                     } else {
                         lastSummary = "[${att.label}] HTTP ${res.code}: ${str.take(140)}"
                     }
@@ -121,9 +154,8 @@ object OvoApiClient {
             }
         }
 
-        // Coba perbarui sesi lewat refresh_token jika tersedia
-        val refreshed = refreshTokenIfPossible(context, account)
-        if (refreshed != null) {
+        val refreshed = refreshTokenIfPossible(context, currentAcc)
+        if (refreshed != null && refreshed.authToken != currentAcc.authToken) {
             for (att in attempts.take(3)) {
                 val req = buildHeaders(context, effectiveDevId, refreshed.authToken, useBearerPrefix = att.bearer)
                     .url(att.url)
@@ -138,8 +170,8 @@ object OvoApiClient {
             }
         }
 
-        val jwtDiag = VaultStorage.getJwtDiagnosticInfo(account.authToken)
-        return Triple(false, "$lastSummary ($jwtDiag)", account.ovoPoints)
+        val jwtDiag = VaultStorage.getJwtDiagnosticInfo(currentAcc.authToken)
+        return Triple(false, "$lastSummary ($jwtDiag)", currentAcc.ovoPoints)
     }
 
     private fun parseWalletResponse(str: String, fallbackPoints: String): Triple<Boolean, String, String> {
@@ -172,7 +204,12 @@ object OvoApiClient {
         amount: Long,
         pin: String
     ): Pair<Boolean, String> {
-        val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(account.authToken) ?: account.deviceId
+        val activeAcc = if (VaultStorage.isTokenExpiringSoon(account.authToken, 360L)) {
+            refreshTokenIfPossible(context, account) ?: account
+        } else {
+            account
+        }
+        val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(activeAcc.authToken) ?: activeAcc.deviceId
         val baseUrl = VaultStorage.getBaseUrl(context)
         val body = JSONObject().apply {
             put("qr_data", qrisPayload)
@@ -182,7 +219,7 @@ object OvoApiClient {
             put("device_id", effectiveDevId)
         }
 
-        val req = buildHeaders(context, effectiveDevId, account.authToken, useBearerPrefix = false)
+        val req = buildHeaders(context, effectiveDevId, activeAcc.authToken, useBearerPrefix = false)
             .url("$baseUrl/wallet/purchase/qr")
             .post(body.toString().toRequestBody(JSON_MEDIA))
             .build()
@@ -199,20 +236,5 @@ object OvoApiClient {
         } catch (e: Exception) {
             Pair(false, "Error transaksi: ${e.message}")
         }
-    }
-
-    fun requestOtp(context: Context, rawPhone: String, deviceId: String): Pair<Boolean, String> {
-        return Pair(false, "Gunakan Impor Folder Backup atau Input Token Manual")
-    }
-
-    fun verifyOtpAndPin(
-        context: Context,
-        rawPhone: String,
-        deviceId: String,
-        otpRefId: String,
-        otpCode: String,
-        securityPin: String
-    ): Triple<Boolean, String, String> {
-        return Triple(false, "Gunakan Impor Folder Backup atau Input Token Manual", "")
     }
 }
