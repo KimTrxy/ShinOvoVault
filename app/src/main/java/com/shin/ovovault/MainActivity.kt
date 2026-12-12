@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
         containerAccounts = findViewById(R.id.containerAccounts)
 
         findViewById<Button>(R.id.btnApiConfig).setOnClickListener { showApiConfigDialog() }
+        findViewById<Button>(R.id.btnManualToken).setOnClickListener { showManualTokenDialog() }
 
         findViewById<Button>(R.id.btnSendOtp).setOnClickListener {
             val phone = etPhone.text.toString()
@@ -272,6 +273,63 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showManualTokenDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        val etManualLabel = EditText(this).apply { hint = "Label akun (cth: akun_utama)" }
+        val etManualPhone = EditText(this).apply { hint = "Nomor HP (opsional)" }
+        val etManualDeviceId = EditText(this).apply { hint = "Device-Id (UUID dari capture/backup)" }
+        val etManualToken = EditText(this).apply { hint = "Authorization / JWT Token (eyJ...)" }
+
+        layout.addView(etManualLabel)
+        layout.addView(etManualPhone)
+        layout.addView(etManualDeviceId)
+        layout.addView(etManualToken)
+
+        AlertDialog.Builder(this)
+            .setTitle("Tambah Akun via Token")
+            .setView(layout)
+            .setPositiveButton("Simpan & Cek Saldo") { _, _ ->
+                val token = etManualToken.text.toString().removePrefix("Bearer ").trim()
+                if (token.isBlank()) {
+                    Toast.makeText(this, "Token wajib diisi!", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val devId = etManualDeviceId.text.toString().trim().ifBlank { UUID.randomUUID().toString() }
+                val phone = etManualPhone.text.toString().trim().ifBlank { "-" }
+                val label = etManualLabel.text.toString().trim().ifBlank { "Akun_Token" }
+
+                val acc = OvoAccount(
+                    id = UUID.randomUUID().toString(),
+                    label = label,
+                    phone = phone,
+                    deviceId = devId,
+                    authToken = token
+                )
+                VaultStorage.upsertAccount(this, acc)
+                VaultStorage.setActiveAccountId(this, acc.id)
+                refreshAccountList()
+
+                executor.execute {
+                    val (ok, cash, pts) = OvoApiClient.fetchBalance(this, acc)
+                    if (ok) {
+                        VaultStorage.upsertAccount(
+                            this,
+                            acc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                        )
+                    }
+                    runOnUiThread {
+                        tvStatus.text = if (ok) "Status: Akun '$label' valid ($cash)" else "Status: $cash"
+                        refreshAccountList()
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
     private fun showQrisConfirmDialog(account: OvoAccount, qris: ParsedQris) {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -343,7 +401,7 @@ class MainActivity : AppCompatActivity() {
             setText(VaultStorage.getBaseUrl(this@MainActivity))
         }
         val etVer = EditText(this).apply {
-            hint = "App-Version Header (cth: 3.118.0)"
+            hint = "App-Version Header (cth: 3.128.0)"
             setText(VaultStorage.getAppVersion(this@MainActivity))
         }
         layout.addView(etUrl)

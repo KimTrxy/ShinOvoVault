@@ -43,9 +43,9 @@
             android:layout_marginBottom="16dp"
             android:text="Status: Siap login &amp; transaksi mandiri"
             android:textColor="#94A3B8"
+            android:textIsSelectable="true"
             android:textSize="13sp" />
 
-        <!-- Kartu 1: Login Akun OVO Langsung di APK -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -147,6 +147,15 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/btnManualToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#0284C7"
+                android:text="Input Token &amp; Device ID Manual (Tanpa OTP)"
+                android:textColor="#FFFFFF" />
+
+            <Button
                 android:id="@+id/btnImportFolder"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -156,7 +165,6 @@
                 android:textColor="#F8FAFC" />
         </LinearLayout>
 
-        <!-- Kartu 2: Scan & Bayar QRIS Mandiri -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
