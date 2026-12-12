@@ -362,7 +362,6 @@ object VaultStorage {
         keyedEntryRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
         jsonKvRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
 
-        // Cek juga pasangan baris berurutan dari file biner SQLite / Protobuf
         val lines = rawDump.lines().map { it.trim() }.filter { it.isNotEmpty() }
         for (i in 0 until lines.size - 1) {
             val k = lines[i]
@@ -467,8 +466,6 @@ object VaultStorage {
             .take(45)
             .toList()
 
-        val jsonKeys = abxTokens
-
         val jwtCount = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
             .findAll(rawDump)
             .map { it.value }
@@ -486,7 +483,7 @@ object VaultStorage {
             appendLine(if (xmlKeys.isEmpty()) "(tidak ada)" else xmlKeys.joinToString("\n"))
             appendLine()
             appendLine("=== STRING / ABX ENTRIES ===")
-            appendLine(if (jsonKeys.isEmpty()) "(tidak ada)" else jsonKeys.joinToString("\n"))
+            appendLine(if (abxTokens.isEmpty()) "(tidak ada)" else abxTokens.joinToString("\n"))
         }
     }
 
@@ -531,38 +528,81 @@ object VaultStorage {
         }
     }
 
+    // Baca token terdekripsi langsung dari RAM proses ovo.id (/proc/<PID>/mem) + cadangan disk
     fun harvestFromOfficialOvoApp(
         context: Context,
         customLabel: String,
         resetOfficialAppAfter: Boolean
     ): Pair<Boolean, String> {
-        val candidateDirs = listOf(
-            "/data/data/ovo.id",
-            "/data/user/0/ovo.id",
-            "/data/user/999/ovo.id",
-            "/data/user/10/ovo.id"
-        )
-        val existingDirs = candidateDirs.filter {
-            runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0
-        }
-        if (existingDirs.isEmpty()) {
-            return Pair(false, "Folder data aplikasi ovo.id tidak ditemukan atau akses root ditolak.")
-        }
-
-        val dumpCmd = existingDirs.joinToString("; ") { dir ->
-            val qDir = escapeSingleQuotes(dir)
-            """
-                find $qDir/shared_prefs $qDir/databases $qDir/files $qDir/no_backup -maxdepth 4 -type f -size -3M 2>/dev/null | while IFS= read -r f; do
-                    tr -cs '\40-\176' '\12' < "${'$'}f" 2>/dev/null
-                    echo ""
-                done
-            """.trimIndent()
-        }
-
-        val (_, rawDump) = runRootCommand(dumpCmd)
         val label = customLabel.trim().ifBlank { "OVO_${System.currentTimeMillis() % 100000}" }
-        val parsed = parseAccountFromRawDump(rawDump, label)
-            ?: return Pair(false, "Token tidak ditemukan di data ovo.id (pastikan OVO sudah terbuka di beranda).")
+
+        // 1. Prioritas utama: Baca dari RAM proses ovo.id yang sedang berjalan (bypass ovo_encrypted_prefs.xml)
+        val ramDumpCmd = """
+            PID=${'$'}(pidof ovo.id 2>/dev/null | awk '{print ${'$'}1}')
+            [ -z "${'$'}PID" ] && PID=${'$'}(ps -A 2>/dev/null | grep -E '[[:space:]]ovo\.id$' | awk '{print ${'$'}2}' | head -n 1)
+            echo "OVO_PID=${'$'}PID"
+            if [ -n "${'$'}PID" ] && [ -r "/proc/${'$'}PID/maps" ]; then
+                while IFS= read -r line; do
+                    case "${'$'}line" in
+                        *" rw-p "*)
+                            case "${'$'}line" in
+                                *dalvik*|*anon*|*malloc*|*scudo*|*\[heap\]*)
+                                    range="${'$'}{line%% *}"
+                                    s_hex="${'$'}{range%-*}"
+                                    e_hex="${'$'}{range#*-}"
+                                    s_dec=${'$'}((0x${'$'}s_hex))
+                                    e_dec=${'$'}((0x${'$'}e_hex))
+                                    size=${'$'}((e_dec - s_dec))
+                                    if [ "${'$'}size" -gt 0 ] && [ "${'$'}size" -le 67108864 ]; then
+                                        skip=${'$'}((s_dec / 4096))
+                                        cnt=${'$'}((size / 4096))
+                                        dd if="/proc/${'$'}PID/mem" bs=4096 skip="${'$'}skip" count="${'$'}cnt" 2>/dev/null | tr -cs '\40-\176' '\12' | grep -E 'eyJ[A-Za-z0-9_-]{15,}|refresh|device_id|msisdn|auth_token|access_token'
+                                    fi
+                                    ;;
+                            esac
+                            ;;
+                    esac
+                done < "/proc/${'$'}PID/maps"
+            fi
+        """.trimIndent()
+
+        val (_, ramOut) = runRootCommand(ramDumpCmd)
+        val pidDetected = ramOut.lines().firstOrNull { it.startsWith("OVO_PID=") }?.substringAfter("=")?.trim() ?: ""
+        var parsed = parseAccountFromRawDump(ramOut, label)
+
+        // 2. Cadangan: Baca dari file penyimpanan jika tidak ketemu di RAM
+        if (parsed == null) {
+            val candidateDirs = listOf(
+                "/data/data/ovo.id",
+                "/data/user/0/ovo.id",
+                "/data/user/999/ovo.id",
+                "/data/user/10/ovo.id"
+            )
+            val existingDirs = candidateDirs.filter {
+                runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0
+            }
+            if (existingDirs.isNotEmpty()) {
+                val diskDumpCmd = existingDirs.joinToString("; ") { dir ->
+                    val qDir = escapeSingleQuotes(dir)
+                    """
+                        find $qDir/shared_prefs $qDir/databases $qDir/files $qDir/no_backup -maxdepth 4 -type f -size -3M 2>/dev/null | while IFS= read -r f; do
+                            tr -cs '\40-\176' '\12' < "${'$'}f" 2>/dev/null
+                            echo ""
+                        done
+                    """.trimIndent()
+                }
+                val (_, diskOut) = runRootCommand(diskDumpCmd)
+                parsed = parseAccountFromRawDump(diskOut, label)
+            }
+        }
+
+        if (parsed == null) {
+            return if (pidDetected.isBlank()) {
+                Pair(false, "Proses ovo.id tidak aktif di RAM. Buka APK OVO resmi sampai halaman beranda (jangan di-close), lalu tekan Tarik Sesi.")
+            } else {
+                Pair(false, "Token OVO belum muncul di memori (PID=$pidDetected). Buka menu Profil/Saldo di APK OVO resmi dulu lalu coba lagi.")
+            }
+        }
 
         upsertAccount(context, parsed)
         setActiveAccountId(context, parsed.id)
@@ -571,8 +611,9 @@ object VaultStorage {
             runRootCommand("am force-stop ovo.id; pm clear ovo.id")
         }
 
+        val refStatus = if (parsed.refreshToken.isNotBlank()) " + RefreshToken" else ""
         val resetNote = if (resetOfficialAppAfter) " & data ovo.id di-reset." else "."
-        return Pair(true, "Berhasil tarik sesi '${parsed.label}' (${parsed.phone})$resetNote")
+        return Pair(true, "Berhasil tarik sesi '${parsed.label}' (${parsed.phone}$refStatus)$resetNote")
     }
 
     fun importTokensFromBackupFolder(context: Context, treeUri: Uri): String {
