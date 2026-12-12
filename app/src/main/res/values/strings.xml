@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Shin OVO Vault</string>
+    <string name="accessibility_desc">Membaca saldo akun OVO secara otomatis untuk ditampilkan di dashboard Shin OVO Vault.</string>
+</resources>
