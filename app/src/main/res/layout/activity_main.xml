@@ -20,7 +20,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Shin OVO Client v2.5"
+                android:text="Shin OVO Client v2.6"
                 android:textColor="#F8FAFC"
                 android:textSize="22sp"
                 android:textStyle="bold" />

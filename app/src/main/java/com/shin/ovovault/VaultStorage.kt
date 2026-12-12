@@ -459,12 +459,15 @@ object VaultStorage {
             .take(40)
             .toList()
 
-        val jsonKeys = Regex(""""([^"]+)"\s*:\s*"([^"]*)"""")
-            .findAll(rawDump)
-            .map { "${it.groupValues[1]} (len=${it.groupValues[2].length})" }
+        val abxTokens = rawDump.lines()
+            .map { it.trim() }
+            .filter { it.length >= 4 && !it.startsWith("===") && !it.startsWith("data/") }
             .distinct()
-            .take(40)
+            .map { if (it.length > 32) "${it.take(26)}... (len=${it.length})" else it }
+            .take(45)
             .toList()
+
+        val jsonKeys = abxTokens
 
         val jwtCount = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
             .findAll(rawDump)
@@ -482,7 +485,7 @@ object VaultStorage {
             appendLine("=== XML KEYS ===")
             appendLine(if (xmlKeys.isEmpty()) "(tidak ada)" else xmlKeys.joinToString("\n"))
             appendLine()
-            appendLine("=== JSON KEYS ===")
+            appendLine("=== STRING / ABX ENTRIES ===")
             appendLine(if (jsonKeys.isEmpty()) "(tidak ada)" else jsonKeys.joinToString("\n"))
         }
     }
