@@ -20,9 +20,9 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Shin OVO Client"
+                android:text="Shin OVO Client v2.3"
                 android:textColor="#F8FAFC"
-                android:textSize="24sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
 
             <Button
@@ -41,9 +41,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="16dp"
-            android:text="Status: Auto-refresh sesi aktif (tiap 6 jam)"
+            android:text="Status: Siap (Auto-refresh sesi tiap 6 jam)"
             android:textColor="#94A3B8"
-            android:textIsSelectable="true"
             android:textSize="13sp" />
 
         <LinearLayout

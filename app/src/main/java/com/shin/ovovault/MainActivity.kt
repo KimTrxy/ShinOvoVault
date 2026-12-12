@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -56,7 +57,7 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             tvStatus.text = "Status: Memulihkan folder backup ke ovo.id..."
             executor.execute {
-                val (ok, msg) = VaultStorage.restoreFolderToOfficialOvo(this, uri)
+                val (_, msg) = VaultStorage.restoreFolderToOfficialOvo(this, uri)
                 runOnUiThread {
                     tvStatus.text = "Status: $msg"
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -67,7 +68,7 @@ class MainActivity : AppCompatActivity() {
 
     private val pickBackupFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            tvStatus.text = "Status: Memindai token dari folder backup..."
+            tvStatus.text = "Status: Memindai token (.xml, .db, .json) dari folder backup..."
             executor.execute {
                 val summary = VaultStorage.importTokensFromBackupFolder(this, uri)
                 runOnUiThread {
@@ -117,11 +118,37 @@ class MainActivity : AppCompatActivity() {
         containerAccounts = findViewById(R.id.containerAccounts)
 
         findViewById<Button>(R.id.btnApiConfig).setOnClickListener { showApiConfigDialog() }
+
+        findViewById<Button>(R.id.btnImportFolder).setOnClickListener {
+            try {
+                pickBackupFolderLauncher.launch(null)
+            } catch (e: Exception) {
+                tvStatus.text = "Status: Gagal buka pemilih folder (${e.message})"
+            }
+        }
+
+        findViewById<Button>(R.id.btnRestoreToOfficial).setOnClickListener {
+            try {
+                restoreSingleFolderLauncher.launch(null)
+            } catch (e: Exception) {
+                tvStatus.text = "Status: Gagal buka pemilih folder (${e.message})"
+            }
+        }
+
+        findViewById<Button>(R.id.btnHarvestOfficial).setOnClickListener {
+            showHarvestOfficialDialog()
+        }
+
         findViewById<Button>(R.id.btnManualToken).setOnClickListener { showManualTokenDialog() }
-        findViewById<Button>(R.id.btnImportFolder).setOnClickListener { pickBackupFolderLauncher.launch(null) }
         findViewById<Button>(R.id.btnExportJson).setOnClickListener { exportJsonLauncher.launch("shin_ovo_tokens.json") }
         findViewById<Button>(R.id.btnImportJson).setOnClickListener { importJsonLauncher.launch("application/json") }
         findViewById<Button>(R.id.btnPickQris).setOnClickListener { pickQrisLauncher.launch("image/*") }
+
+        findViewById<Button>(R.id.btnClearExpired).setOnClickListener {
+            val removed = VaultStorage.deleteExpiredAccounts(this)
+            tvStatus.text = "Status: $removed akun kedaluwarsa dihapus dari daftar."
+            refreshAccountList()
+        }
 
         findViewById<Button>(R.id.btnCheckAllBalances).setOnClickListener {
             val accounts = VaultStorage.getAccounts(this)
@@ -167,6 +194,57 @@ class MainActivity : AppCompatActivity() {
             ExistingPeriodicWorkPolicy.KEEP,
             workReq
         )
+    }
+
+    private fun showHarvestOfficialDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        val info = TextView(this).apply {
+            text = "Pastikan aplikasi OVO resmi sudah terbuka sampai halaman beranda, lalu tekan Tarik Sesi di bawah ini."
+            setPadding(0, 0, 0, 16)
+        }
+        val etLabel = EditText(this).apply {
+            hint = "Label akun (cth: 001 atau kosongkan otomatis)"
+        }
+        val cbReset = CheckBox(this).apply {
+            text = "Reset data APK OVO resmi setelah tarik token (siap akun berikutnya)"
+            isChecked = true
+        }
+        layout.addView(info)
+        layout.addView(etLabel)
+        layout.addView(cbReset)
+
+        AlertDialog.Builder(this)
+            .setTitle("Tarik Sesi dari APK OVO Resmi")
+            .setView(layout)
+            .setPositiveButton("Tarik Sesi Sekarang") { _, _ ->
+                tvStatus.text = "Status: Menyedot token aktif dari /data/data/ovo.id..."
+                val lbl = etLabel.text.toString()
+                val doReset = cbReset.isChecked
+                executor.execute {
+                    val (ok, msg) = VaultStorage.harvestFromOfficialOvoApp(this, lbl, doReset)
+                    if (ok) {
+                        VaultStorage.getActiveAccount(this)?.let { active ->
+                            val (balOk, cash, pts) = OvoApiClient.fetchBalance(this, active)
+                            if (balOk) {
+                                VaultStorage.upsertAccount(
+                                    this,
+                                    active.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                                )
+                            }
+                        }
+                    }
+                    runOnUiThread {
+                        tvStatus.text = "Status: $msg"
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        refreshAccountList()
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun refreshAccountList() {
