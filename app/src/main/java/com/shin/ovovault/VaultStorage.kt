@@ -289,39 +289,50 @@ object VaultStorage {
         return candidates.firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
     }
 
-    private fun buildRecursiveExtractSnippet(qSourceDir: String, stageDir: String): String {
+    private fun buildNestedExtractSnippet(qSourceDir: String, stageDir: String): String {
         return """
             BB=""
             for b in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do
                 if [ -x "${'$'}b" ]; then BB="${'$'}b"; break; fi
             done
             rm -rf "$stageDir" && mkdir -p "$stageDir"
-            find $qSourceDir -maxdepth 4 -type f 2>/dev/null | while IFS= read -r f; do
-                case "${'$'}f" in
+            extract_one() {
+                af="${'$'}1"
+                dest="${'$'}2"
+                case "${'$'}af" in
                     *.tar.zst|*.zst)
                         if command -v zstd >/dev/null 2>&1; then
-                            zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                            zstd -dc "${'$'}af" 2>/dev/null | tar -xf - -C "${'$'}dest" 2>/dev/null
                         elif [ -n "${'$'}BB" ]; then
-                            "${'$'}BB" zstd -dc "${'$'}f" 2>/dev/null | "${'$'}BB" tar -xf - -C "$stageDir" 2>/dev/null
+                            "${'$'}BB" zstd -dc "${'$'}af" 2>/dev/null | "${'$'}BB" tar -xf - -C "${'$'}dest" 2>/dev/null
                         fi
                         ;;
                     *.tar.gz|*.tgz)
-                        tar -xzf "${'$'}f" -C "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xzf "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        tar -xzf "${'$'}af" -C "${'$'}dest" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xzf "${'$'}af" -C "${'$'}dest" 2>/dev/null; }
                         ;;
                     *.tar.lz4|*.lz4)
                         if command -v lz4 >/dev/null 2>&1; then
-                            lz4 -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                            lz4 -dc "${'$'}af" 2>/dev/null | tar -xf - -C "${'$'}dest" 2>/dev/null
                         elif [ -n "${'$'}BB" ]; then
-                            "${'$'}BB" lz4 -dc "${'$'}f" 2>/dev/null | "${'$'}BB" tar -xf - -C "$stageDir" 2>/dev/null
+                            "${'$'}BB" lz4 -dc "${'$'}af" 2>/dev/null | "${'$'}BB" tar -xf - -C "${'$'}dest" 2>/dev/null
                         fi
                         ;;
                     *.tar)
-                        tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        tar -xf "${'$'}af" -C "${'$'}dest" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" tar -xf "${'$'}af" -C "${'$'}dest" 2>/dev/null; }
                         ;;
                     *.zip)
-                        unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" unzip -qo "${'$'}f" -C "$stageDir" 2>/dev/null; }
+                        unzip -qo "${'$'}af" -d "${'$'}dest" 2>/dev/null || { [ -n "${'$'}BB" ] && "${'$'}BB" unzip -qo "${'$'}af" -C "${'$'}dest" 2>/dev/null; }
                         ;;
                 esac
+            }
+            find $qSourceDir -maxdepth 4 -type f 2>/dev/null | while IFS= read -r f; do
+                extract_one "${'$'}f" "$stageDir"
+            done
+            for pass in 1 2; do
+                find "$stageDir" -maxdepth 7 -type f \( -name '*.tar.gz' -o -name '*.tgz' -o -name '*.tar.zst' -o -name '*.zst' -o -name '*.tar.lz4' -o -name '*.lz4' -o -name '*.tar' -o -name '*.zip' \) 2>/dev/null | while IFS= read -r nf; do
+                    extract_one "${'$'}nf" "$stageDir"
+                    rm -f "${'$'}nf" 2>/dev/null
+                done
             done
         """.trimIndent()
     }
@@ -350,6 +361,16 @@ object VaultStorage {
         val pairs = mutableListOf<Pair<String, String>>()
         keyedEntryRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
         jsonKvRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
+
+        // Cek juga pasangan baris berurutan dari file biner SQLite / Protobuf
+        val lines = rawDump.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        for (i in 0 until lines.size - 1) {
+            val k = lines[i]
+            val v = lines[i + 1]
+            if (k.length in 2..40 && v.length >= 16 && !v.startsWith("<")) {
+                pairs.add(Pair(k, v))
+            }
+        }
 
         for ((rawKey, rawVal) in pairs) {
             val k = rawKey.lowercase()
@@ -410,17 +431,17 @@ object VaultStorage {
             ?: return "Gagal membaca path folder."
         val qSrc = escapeSingleQuotes(srcPath)
         val stageDir = "/data/local/tmp/shin_inspect_stage"
-        val extractSnippet = buildRecursiveExtractSnippet(qSrc, stageDir)
+        val extractSnippet = buildNestedExtractSnippet(qSrc, stageDir)
 
         val cmd = """
             $extractSnippet
             echo "=== FILE DALAM FOLDER ==="
-            find $qSrc -maxdepth 4 -type f 2>/dev/null | sed "s|$srcPath/||" | head -n 30
-            echo "=== FILE HASIL EKSTRAK ==="
-            find "$stageDir" -maxdepth 5 -type f 2>/dev/null | sed "s|$stageDir/||" | head -n 30
+            find $qSrc -maxdepth 4 -type f 2>/dev/null | sed "s|$srcPath/||" | head -n 25
+            echo "=== FILE HASIL EKSTRAK NESTED ==="
+            find "$stageDir" -maxdepth 7 -type f 2>/dev/null | sed "s|$stageDir/||" | head -n 40
             echo "=== DATA TERBACA ==="
-            find $qSrc "$stageDir" -maxdepth 6 -type f -size -2M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' 2>/dev/null | while IFS= read -r f; do
-                tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+            find $qSrc "$stageDir" -maxdepth 8 -type f -size -3M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' 2>/dev/null | while IFS= read -r f; do
+                tr -cs '\40-\176' '\12' < "${'$'}f" 2>/dev/null
                 echo ""
             done
             rm -rf "$stageDir"
@@ -477,21 +498,21 @@ object VaultStorage {
         val qSrc = escapeSingleQuotes(srcPath)
         val qTarget = escapeSingleQuotes(targetDir)
         val stageDir = "/data/local/tmp/shin_ovo_restore_stage"
-        val extractSnippet = buildRecursiveExtractSnippet(qSrc, stageDir)
+        val extractSnippet = buildNestedExtractSnippet(qSrc, stageDir)
 
         val restoreCmd = """
             am force-stop ovo.id && \
             pm clear ovo.id >/dev/null 2>&1 && \
             $extractSnippet
-            for sub in shared_prefs databases files; do
-                found_sub=${'$'}(find $qSrc "$stageDir" -maxdepth 5 -type d -name "${'$'}sub" 2>/dev/null | head -n 1)
+            for sub in shared_prefs databases files no_backup; do
+                found_sub=${'$'}(find $qSrc "$stageDir" -maxdepth 7 -type d -name "${'$'}sub" 2>/dev/null | head -n 1)
                 if [ -n "${'$'}found_sub" ]; then
                     rm -rf $qTarget/${'$'}sub && cp -a "${'$'}found_sub" $qTarget/
                 fi
             done; \
             uid=${'$'}(stat -c '%u' $qTarget 2>/dev/null); \
             if [ -n "${'$'}uid" ]; then
-                chown -R "${'$'}uid:${'$'}uid" $qTarget/shared_prefs $qTarget/databases $qTarget/files 2>/dev/null
+                chown -R "${'$'}uid:${'$'}uid" $qTarget/shared_prefs $qTarget/databases $qTarget/files $qTarget/no_backup 2>/dev/null
             fi; \
             restorecon -RF $qTarget 2>/dev/null; \
             rm -rf "$stageDir"; \
@@ -528,8 +549,8 @@ object VaultStorage {
         val dumpCmd = existingDirs.joinToString("; ") { dir ->
             val qDir = escapeSingleQuotes(dir)
             """
-                find $qDir/shared_prefs $qDir/databases $qDir/files -maxdepth 4 -type f -size -2M 2>/dev/null | while IFS= read -r f; do
-                    tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+                find $qDir/shared_prefs $qDir/databases $qDir/files $qDir/no_backup -maxdepth 4 -type f -size -3M 2>/dev/null | while IFS= read -r f; do
+                    tr -cs '\40-\176' '\12' < "${'$'}f" 2>/dev/null
                     echo ""
                 done
             """.trimIndent()
@@ -569,12 +590,12 @@ object VaultStorage {
         for (subDir in out.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
             val label = subDir.substringAfterLast("/")
             val qSub = escapeSingleQuotes(subDir)
-            val extractSnippet = buildRecursiveExtractSnippet(qSub, stageDir)
+            val extractSnippet = buildNestedExtractSnippet(qSub, stageDir)
 
             val extractAndReadCmd = """
                 $extractSnippet
-                find $qSub "$stageDir" -maxdepth 6 -type f -size -3M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' ! -name '*.tar*' ! -name '*.zst' ! -name '*.zip' ! -name '*.lz4' 2>/dev/null | while IFS= read -r f; do
-                    tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+                find $qSub "$stageDir" -maxdepth 8 -type f -size -3M ! -name '*.so' ! -name '*.dex' ! -name '*.apk' ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' ! -name '*.tar*' ! -name '*.zst' ! -name '*.zip' ! -name '*.lz4' 2>/dev/null | while IFS= read -r f; do
+                    tr -cs '\40-\176' '\12' < "${'$'}f" 2>/dev/null
                     echo ""
                 done
                 rm -rf "$stageDir"
