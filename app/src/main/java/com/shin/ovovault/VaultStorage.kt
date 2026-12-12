@@ -1,0 +1,221 @@
+package com.shin.ovovault
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class OvoAccount(
+    val id: String,
+    val label: String,
+    val phone: String,
+    val deviceId: String,
+    val authToken: String,
+    val refreshToken: String = "",
+    val ovoCash: String = "Rp -",
+    val ovoPoints: String = "0",
+    val lastUpdated: Long = 0L
+)
+
+object VaultStorage {
+
+    private const val PREF_NAME = "shin_ovo_api_vault"
+    private const val KEY_ACCOUNTS = "saved_accounts_json"
+    private const val KEY_ACTIVE_ID = "active_account_id"
+    private const val KEY_BASE_URL = "api_base_url"
+    private const val KEY_APP_VERSION = "api_app_version"
+
+    fun getBaseUrl(context: Context): String {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_BASE_URL, "https://api.ovo.id") ?: "https://api.ovo.id"
+    }
+
+    fun getAppVersion(context: Context): String {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_APP_VERSION, "3.118.0") ?: "3.118.0"
+    }
+
+    fun saveApiConfig(context: Context, baseUrl: String, appVersion: String) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_BASE_URL, baseUrl.trim().trimEnd('/'))
+            .putString(KEY_APP_VERSION, appVersion.trim())
+            .apply()
+    }
+
+    fun getAccounts(context: Context): MutableList<OvoAccount> {
+        val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ACCOUNTS, "[]") ?: "[]"
+        val list = mutableListOf<OvoAccount>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    OvoAccount(
+                        id = obj.optString("id", UUID.randomUUID().toString()),
+                        label = obj.optString("label", "Akun ${i + 1}"),
+                        phone = obj.optString("phone", "-"),
+                        deviceId = obj.optString("deviceId", UUID.randomUUID().toString()),
+                        authToken = obj.optString("authToken", ""),
+                        refreshToken = obj.optString("refreshToken", ""),
+                        ovoCash = obj.optString("ovoCash", "Rp -"),
+                        ovoPoints = obj.optString("ovoPoints", "0"),
+                        lastUpdated = obj.optLong("lastUpdated", 0L)
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return list
+    }
+
+    private fun saveAccounts(context: Context, accounts: List<OvoAccount>) {
+        val arr = JSONArray()
+        for (acc in accounts) {
+            val obj = JSONObject().apply {
+                put("id", acc.id)
+                put("label", acc.label)
+                put("phone", acc.phone)
+                put("deviceId", acc.deviceId)
+                put("authToken", acc.authToken)
+                put("refreshToken", acc.refreshToken)
+                put("ovoCash", acc.ovoCash)
+                put("ovoPoints", acc.ovoPoints)
+                put("lastUpdated", acc.lastUpdated)
+            }
+            arr.put(obj)
+        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACCOUNTS, arr.toString()).apply()
+    }
+
+    fun upsertAccount(context: Context, account: OvoAccount) {
+        val list = getAccounts(context)
+        val idx = list.indexOfFirst { it.id == account.id || (account.phone != "-" && it.phone == account.phone) }
+        if (idx >= 0) {
+            list[idx] = account
+        } else {
+            list.add(account)
+        }
+        saveAccounts(context, list)
+        if (getActiveAccountId(context).isEmpty()) {
+            setActiveAccountId(context, account.id)
+        }
+    }
+
+    fun deleteAccount(context: Context, id: String) {
+        val list = getAccounts(context).filterNot { it.id == id }
+        saveAccounts(context, list)
+        if (getActiveAccountId(context) == id) {
+            setActiveAccountId(context, list.firstOrNull()?.id ?: "")
+        }
+    }
+
+    fun getActiveAccountId(context: Context): String {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ACTIVE_ID, "") ?: ""
+    }
+
+    fun setActiveAccountId(context: Context, id: String) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACTIVE_ID, id).apply()
+    }
+
+    fun getActiveAccount(context: Context): OvoAccount? {
+        val activeId = getActiveAccountId(context)
+        val list = getAccounts(context)
+        return list.find { it.id == activeId } ?: list.firstOrNull()
+    }
+
+    private fun escapeSingleQuotes(str: String): String {
+        return "'" + str.replace("'", "'\\''") + "'"
+    }
+
+    private fun runRootCommand(cmd: String): Pair<Int, String> {
+        return try {
+            val wrapped = """
+                if command -v nsenter >/dev/null 2>&1; then
+                    nsenter -t 1 -m -- sh -c ${escapeSingleQuotes(cmd)}
+                else
+                    sh -c ${escapeSingleQuotes(cmd)}
+                fi
+            """.trimIndent()
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", wrapped))
+            val out = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            Pair(code, out)
+        } catch (e: Exception) {
+            Pair(-1, "")
+        }
+    }
+
+    private fun resolveTreeUriToPath(treeUri: Uri): String? {
+        val docId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (e: Exception) {
+            return null
+        }
+        val parts = docId.split(":", limit = 2)
+        val volume = parts[0]
+        val relPath = if (parts.size > 1) parts[1].trim('/') else ""
+        val candidates = if (volume.equals("primary", ignoreCase = true)) {
+            listOf(
+                if (relPath.isEmpty()) "/storage/emulated/0" else "/storage/emulated/0/$relPath",
+                if (relPath.isEmpty()) "/sdcard" else "/sdcard/$relPath"
+            )
+        } else {
+            listOf(
+                if (relPath.isEmpty()) "/storage/$volume" else "/storage/$volume/$relPath"
+            )
+        }
+        return candidates.firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
+    }
+
+    // Memindai folder induk backup lama & mengekstrak JWT token / device_id dari shared_prefs
+    fun importTokensFromBackupFolder(context: Context, treeUri: Uri): String {
+        val parentPath = resolveTreeUriToPath(treeUri)
+            ?: return "Gagal membaca path folder. Pastikan akses root diizinkan."
+
+        val (code, out) = runRootCommand("find ${escapeSingleQuotes(parentPath)} -mindepth 1 -maxdepth 1 -type d | sort")
+        if (code != 0 || out.isBlank()) {
+            return "Tidak ditemukan subfolder akun di dalam folder tersebut."
+        }
+
+        val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
+        val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
+        val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
+
+        var imported = 0
+        var encryptedOrEmpty = 0
+
+        for (subDir in out.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
+            val label = subDir.substringAfterLast("/")
+            val (_, xmlDump) = runRootCommand("find ${escapeSingleQuotes(subDir)} -maxdepth 5 -name '*.xml' -exec cat {} + 2>/dev/null")
+            val jwtMatch = jwtRegex.find(xmlDump)
+            if (jwtMatch != null) {
+                val token = jwtMatch.value
+                val phone = phoneRegex.find(xmlDump)?.value ?: "-"
+                val devId = uuidRegex.find(xmlDump)?.value ?: UUID.randomUUID().toString()
+                upsertAccount(
+                    context,
+                    OvoAccount(
+                        id = UUID.randomUUID().toString(),
+                        label = label,
+                        phone = phone,
+                        deviceId = devId,
+                        authToken = token
+                    )
+                )
+                imported++
+            } else {
+                encryptedOrEmpty++
+            }
+        }
+
+        return "Impor selesai: $imported akun berhasil diekstrak" +
+            if (encryptedOrEmpty > 0) " ($encryptedOrEmpty folder terenkripsi Keystore/kosong, silakan login via OTP)." else "."
+    }
+}

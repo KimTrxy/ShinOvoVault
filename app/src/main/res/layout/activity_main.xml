@@ -10,13 +10,30 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Shin OVO Vault"
-            android:textColor="#F8FAFC"
-            android:textSize="24sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Shin OVO Client"
+                android:textColor="#F8FAFC"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnApiConfig"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:backgroundTint="#1E293B"
+                android:text="Config API"
+                android:textColor="#38BDF8"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvStatus"
@@ -24,19 +41,11 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="16dp"
-            android:text="Status: Memeriksa akses root..."
+            android:text="Status: Siap login &amp; transaksi mandiri"
             android:textColor="#94A3B8"
             android:textSize="13sp" />
 
-        <Button
-            android:id="@+id/btnAccessibility"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="16dp"
-            android:backgroundTint="#1E293B"
-            android:text="Aktifkan Auto-Baca Saldo (Aksesibilitas)"
-            android:textColor="#38BDF8" />
-
+        <!-- Kartu 1: Login Akun OVO Langsung di APK -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -48,53 +57,106 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Backup / Impor Sesi OVO"
+                android:text="Login Akun OVO (Tanpa APK Resmi)"
                 android:textColor="#F59E0B"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
             <EditText
-                android:id="@+id/etAccountAlias"
+                android:id="@+id/etLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:background="#0F172A"
-                android:hint="Nama akun (cth: akun_utama)"
+                android:hint="Label akun (cth: akun_1)"
                 android:inputType="text"
-                android:padding="12dp"
+                android:padding="11dp"
                 android:textColor="#F8FAFC"
                 android:textColorHint="#64748B" />
 
-            <Button
-                android:id="@+id/btnBackup"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:backgroundTint="#F59E0B"
-                android:text="Simpan / Backup Akun Sekarang"
-                android:textColor="#0F172A"
-                android:textStyle="bold" />
-
-            <Button
-                android:id="@+id/btnImportBatchFolder"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etPhone"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="#0F172A"
+                    android:hint="Nomor HP (08...)"
+                    android:inputType="phone"
+                    android:padding="11dp"
+                    android:textColor="#F8FAFC"
+                    android:textColorHint="#64748B" />
+
+                <Button
+                    android:id="@+id/btnSendOtp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="#F59E0B"
+                    android:text="Kirim OTP"
+                    android:textColor="#0F172A"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etOtp"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="#0F172A"
+                    android:hint="Kode OTP"
+                    android:inputType="number"
+                    android:padding="11dp"
+                    android:textColor="#F8FAFC"
+                    android:textColorHint="#64748B" />
+
+                <EditText
+                    android:id="@+id/etPin"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="#0F172A"
+                    android:hint="PIN OVO (6 digit)"
+                    android:inputType="numberPassword"
+                    android:maxLength="6"
+                    android:padding="11dp"
+                    android:textColor="#F8FAFC"
+                    android:textColorHint="#64748B" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnVerifyLogin"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
                 android:backgroundTint="#10B981"
-                android:text="Impor 1 Folder Induk (Banyak Akun Sekaligus)"
+                android:text="Verifikasi OTP &amp; Login ke APK"
                 android:textColor="#0F172A"
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnImportBackup"
+                android:id="@+id/btnImportFolder"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:backgroundTint="#334155"
-                android:text="Impor 1 File Arsip (.tar.gz / .zip)"
+                android:text="Ekstrak Token dari Folder Backup Lama"
                 android:textColor="#F8FAFC" />
         </LinearLayout>
 
+        <!-- Kartu 2: Scan & Bayar QRIS Mandiri -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -106,16 +168,17 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Scan QRIS Otomatis"
+                android:text="Scan &amp; Bayar QRIS Langsung"
                 android:textColor="#38BDF8"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tvActiveAccount"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Pilih gambar QRIS dari galeri, OVO otomatis terbuka dan masuk ke layar bayar."
+                android:text="Akun aktif untuk bayar: Belum dipilih"
                 android:textColor="#94A3B8"
                 android:textSize="12sp" />
 
@@ -125,7 +188,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:backgroundTint="#2563EB"
-                android:text="Pilih Gambar QRIS &amp; Scan"
+                android:text="Pilih Gambar QRIS &amp; Proses Bayar"
                 android:textColor="#FFFFFF"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -134,7 +197,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="Daftar Akun Tersimpan"
+            android:text="Daftar Akun OVO Tersimpan"
             android:textColor="#F8FAFC"
             android:textSize="17sp"
             android:textStyle="bold" />
