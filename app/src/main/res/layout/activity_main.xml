@@ -41,7 +41,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="16dp"
-            android:text="Status: Siap login &amp; transaksi mandiri"
+            android:text="Status: Siap cek saldo &amp; transaksi mandiri"
             android:textColor="#94A3B8"
             android:textIsSelectable="true"
             android:textSize="13sp" />
@@ -57,92 +57,18 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Login Akun OVO (Tanpa APK Resmi)"
+                android:text="Tambah / Impor Akun OVO"
                 android:textColor="#F59E0B"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
-            <EditText
-                android:id="@+id/etLabel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="#0F172A"
-                android:hint="Label akun (cth: akun_1)"
-                android:inputType="text"
-                android:padding="11dp"
-                android:textColor="#F8FAFC"
-                android:textColorHint="#64748B" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/etPhone"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="#0F172A"
-                    android:hint="Nomor HP (08...)"
-                    android:inputType="phone"
-                    android:padding="11dp"
-                    android:textColor="#F8FAFC"
-                    android:textColorHint="#64748B" />
-
-                <Button
-                    android:id="@+id/btnSendOtp"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:backgroundTint="#F59E0B"
-                    android:text="Kirim OTP"
-                    android:textColor="#0F172A"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/etOtp"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:background="#0F172A"
-                    android:hint="Kode OTP"
-                    android:inputType="number"
-                    android:padding="11dp"
-                    android:textColor="#F8FAFC"
-                    android:textColorHint="#64748B" />
-
-                <EditText
-                    android:id="@+id/etPin"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="#0F172A"
-                    android:hint="PIN OVO (6 digit)"
-                    android:inputType="numberPassword"
-                    android:maxLength="6"
-                    android:padding="11dp"
-                    android:textColor="#F8FAFC"
-                    android:textColorHint="#64748B" />
-            </LinearLayout>
-
             <Button
-                android:id="@+id/btnVerifyLogin"
+                android:id="@+id/btnImportFolder"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:backgroundTint="#10B981"
-                android:text="Verifikasi OTP &amp; Login ke APK"
+                android:text="Ekstrak Token dari Folder Backup Lama"
                 android:textColor="#0F172A"
                 android:textStyle="bold" />
 
@@ -150,19 +76,10 @@
                 android:id="@+id/btnManualToken"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="8dp"
                 android:backgroundTint="#0284C7"
-                android:text="Input Token &amp; Device ID Manual (Tanpa OTP)"
+                android:text="Input Token &amp; Device ID Manual"
                 android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnImportFolder"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:backgroundTint="#334155"
-                android:text="Ekstrak Token dari Folder Backup Lama"
-                android:textColor="#F8FAFC" />
         </LinearLayout>
 
         <LinearLayout
@@ -201,14 +118,32 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="Daftar Akun OVO Tersimpan"
-            android:textColor="#F8FAFC"
-            android:textSize="17sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Daftar Akun Tersimpan"
+                android:textColor="#F8FAFC"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnCheckAllBalances"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:backgroundTint="#F59E0B"
+                android:text="Cek Semua Saldo"
+                android:textColor="#0F172A"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/containerAccounts"

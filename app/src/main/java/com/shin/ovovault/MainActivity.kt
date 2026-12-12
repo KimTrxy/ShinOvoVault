@@ -19,20 +19,13 @@ class MainActivity : AppCompatActivity() {
     private val executor = Executors.newSingleThreadExecutor()
     private lateinit var tvStatus: TextView
     private lateinit var tvActiveAccount: TextView
-    private lateinit var etLabel: EditText
-    private lateinit var etPhone: EditText
-    private lateinit var etOtp: EditText
-    private lateinit var etPin: EditText
     private lateinit var containerAccounts: LinearLayout
-
-    private var currentDeviceId: String = UUID.randomUUID().toString()
-    private var currentOtpRefId: String = ""
 
     private val pickQrisLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val activeAcc = VaultStorage.getActiveAccount(this)
             if (activeAcc == null) {
-                Toast.makeText(this, "Pilih atau login akun OVO dulu!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Pilih akun OVO dulu!", Toast.LENGTH_SHORT).show()
                 return@registerForActivityResult
             }
             tvStatus.text = "Status: Membaca kode QRIS dari gambar..."
@@ -71,90 +64,37 @@ class MainActivity : AppCompatActivity() {
 
         tvStatus = findViewById(R.id.tvStatus)
         tvActiveAccount = findViewById(R.id.tvActiveAccount)
-        etLabel = findViewById(R.id.etLabel)
-        etPhone = findViewById(R.id.etPhone)
-        etOtp = findViewById(R.id.etOtp)
-        etPin = findViewById(R.id.etPin)
         containerAccounts = findViewById(R.id.containerAccounts)
 
         findViewById<Button>(R.id.btnApiConfig).setOnClickListener { showApiConfigDialog() }
         findViewById<Button>(R.id.btnManualToken).setOnClickListener { showManualTokenDialog() }
+        findViewById<Button>(R.id.btnImportFolder).setOnClickListener { pickBackupFolderLauncher.launch(null) }
+        findViewById<Button>(R.id.btnPickQris).setOnClickListener { pickQrisLauncher.launch("image/*") }
 
-        findViewById<Button>(R.id.btnSendOtp).setOnClickListener {
-            val phone = etPhone.text.toString()
-            if (phone.isBlank()) {
-                Toast.makeText(this, "Masukkan nomor HP OVO dulu!", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            currentDeviceId = UUID.randomUUID().toString()
-            tvStatus.text = "Status: Mengirim permintaan OTP ke $phone..."
+        findViewById<Button>(R.id.btnCheckAllBalances).setOnClickListener {
+            val accounts = VaultStorage.getAccounts(this)
+            if (accounts.isEmpty()) return@setOnClickListener
             executor.execute {
-                val (ok, result) = OvoApiClient.requestOtp(this, phone, currentDeviceId)
-                runOnUiThread {
+                var okCount = 0
+                var failCount = 0
+                accounts.forEachIndexed { idx, acc ->
+                    runOnUiThread { tvStatus.text = "Status: Mengecek saldo (${idx + 1}/${accounts.size}) ${acc.label}..." }
+                    val (ok, cash, pts) = OvoApiClient.fetchBalance(this, acc)
                     if (ok) {
-                        currentOtpRefId = result
-                        tvStatus.text = "Status: OTP terkirim! Cek SMS/WA lalu masukkan OTP & PIN."
-                        Toast.makeText(this, "OTP Terkirim!", Toast.LENGTH_SHORT).show()
+                        okCount++
+                        VaultStorage.upsertAccount(
+                            this,
+                            acc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
+                        )
                     } else {
-                        tvStatus.text = "Status Gagal OTP: $result"
+                        failCount++
                     }
                 }
-            }
-        }
-
-        findViewById<Button>(R.id.btnVerifyLogin).setOnClickListener {
-            val phone = etPhone.text.toString()
-            val otp = etOtp.text.toString()
-            val pin = etPin.text.toString()
-            val label = etLabel.text.toString().ifBlank { phone }
-
-            if (phone.isBlank() || otp.isBlank() || pin.length < 6) {
-                Toast.makeText(this, "Lengkapi Nomor HP, OTP, dan 6 digit PIN!", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            tvStatus.text = "Status: Memverifikasi OTP & PIN ke server OVO..."
-            executor.execute {
-                val (ok, tokenOrErr, refresh) = OvoApiClient.verifyOtpAndPin(
-                    this, phone, currentDeviceId, currentOtpRefId, otp, pin
-                )
-                if (ok) {
-                    val newAcc = OvoAccount(
-                        id = UUID.randomUUID().toString(),
-                        label = label,
-                        phone = phone,
-                        deviceId = currentDeviceId,
-                        authToken = tokenOrErr,
-                        refreshToken = refresh
-                    )
-                    VaultStorage.upsertAccount(this, newAcc)
-                    VaultStorage.setActiveAccountId(this, newAcc.id)
-                    val (_, cash, pts) = OvoApiClient.fetchBalance(this, newAcc)
-                    VaultStorage.upsertAccount(
-                        this,
-                        newAcc.copy(ovoCash = cash, ovoPoints = pts, lastUpdated = System.currentTimeMillis())
-                    )
-                }
                 runOnUiThread {
-                    if (ok) {
-                        tvStatus.text = "Status: Login berhasil! Akun '$label' tersimpan."
-                        etLabel.text.clear()
-                        etPhone.text.clear()
-                        etOtp.text.clear()
-                        etPin.text.clear()
-                        refreshAccountList()
-                    } else {
-                        tvStatus.text = "Status: $tokenOrErr"
-                    }
+                    tvStatus.text = "Status: Cek massal selesai — Aktif: $okCount | Gagal/Expired: $failCount"
+                    refreshAccountList()
                 }
             }
-        }
-
-        findViewById<Button>(R.id.btnImportFolder).setOnClickListener {
-            pickBackupFolderLauncher.launch(null)
-        }
-
-        findViewById<Button>(R.id.btnPickQris).setOnClickListener {
-            pickQrisLauncher.launch("image/*")
         }
 
         refreshAccountList()
@@ -172,7 +112,7 @@ class MainActivity : AppCompatActivity() {
         containerAccounts.removeAllViews()
         if (accounts.isEmpty()) {
             val emptyTv = TextView(this).apply {
-                text = "Belum ada akun OVO yang login di APK ini."
+                text = "Belum ada akun OVO tersimpan."
                 setTextColor(Color.parseColor("#64748B"))
             }
             containerAccounts.addView(emptyTv)
@@ -181,6 +121,8 @@ class MainActivity : AppCompatActivity() {
 
         for (acc in accounts) {
             val isActive = acc.id == activeAcc?.id
+            val (isExpired, expStatus) = VaultStorage.getTokenExpiryStatus(acc.authToken)
+
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundColor(Color.parseColor("#1E293B"))
@@ -200,11 +142,18 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, android.graphics.Typeface.BOLD)
             }
 
+            val tokenInfoTv = TextView(this).apply {
+                text = "Sesi: $expStatus"
+                setTextColor(if (isExpired) Color.parseColor("#F87171") else Color.parseColor("#94A3B8"))
+                textSize = 12f
+                setPadding(0, 4, 0, 4)
+            }
+
             val saldoTv = TextView(this).apply {
                 text = "Saldo: ${acc.ovoCash}  |  ${acc.ovoPoints}"
                 setTextColor(Color.parseColor("#34D399"))
                 textSize = 14f
-                setPadding(0, 8, 0, 16)
+                setPadding(0, 4, 0, 16)
             }
 
             val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -224,7 +173,7 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                         runOnUiThread {
-                            tvStatus.text = if (ok) "Status: Saldo ${acc.label} diperbarui!" else "Status: $cash"
+                            tvStatus.text = if (ok) "Status: Saldo ${acc.label} diperbarui ($cash)!" else "Status: $cash"
                             refreshAccountList()
                         }
                     }
@@ -267,6 +216,7 @@ class MainActivity : AppCompatActivity() {
             btnRow.addView(btnSelect)
             btnRow.addView(btnDelete)
             card.addView(titleTv)
+            card.addView(tokenInfoTv)
             card.addView(saldoTv)
             card.addView(btnRow)
             containerAccounts.addView(card)
@@ -280,7 +230,7 @@ class MainActivity : AppCompatActivity() {
         }
         val etManualLabel = EditText(this).apply { hint = "Label akun (cth: akun_utama)" }
         val etManualPhone = EditText(this).apply { hint = "Nomor HP (opsional)" }
-        val etManualDeviceId = EditText(this).apply { hint = "Device-Id (UUID dari capture/backup)" }
+        val etManualDeviceId = EditText(this).apply { hint = "Device-Id (kosongkan jika otomatis dari JWT)" }
         val etManualToken = EditText(this).apply { hint = "Authorization / JWT Token (eyJ...)" }
 
         layout.addView(etManualLabel)
@@ -297,7 +247,8 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Token wajib diisi!", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val devId = etManualDeviceId.text.toString().trim().ifBlank { UUID.randomUUID().toString() }
+                val devId = etManualDeviceId.text.toString().trim()
+                    .ifBlank { VaultStorage.extractDeviceIdFromJwt(token) ?: UUID.randomUUID().toString() }
                 val phone = etManualPhone.text.toString().trim().ifBlank { "-" }
                 val label = etManualLabel.text.toString().trim().ifBlank { "Akun_Token" }
 

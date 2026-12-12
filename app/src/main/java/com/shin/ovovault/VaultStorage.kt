@@ -3,8 +3,12 @@ package com.shin.ovovault
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 data class OvoAccount(
@@ -26,6 +30,38 @@ object VaultStorage {
     private const val KEY_ACTIVE_ID = "active_account_id"
     private const val KEY_BASE_URL = "api_base_url"
     private const val KEY_APP_VERSION = "api_app_version"
+
+    fun decodeJwtClaims(jwt: String): JSONObject? {
+        return try {
+            val clean = jwt.removePrefix("Bearer ").trim()
+            val parts = clean.split(".")
+            if (parts.size < 2) return null
+            val bytes = Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            JSONObject(String(bytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun extractDeviceIdFromJwt(jwt: String): String? {
+        val claims = decodeJwtClaims(jwt) ?: return null
+        return listOf("did", "device_id", "deviceId", "uuid")
+            .map { claims.optString(it, "") }
+            .firstOrNull { it.isNotBlank() }
+    }
+
+    fun getTokenExpiryStatus(jwt: String): Pair<Boolean, String> {
+        val claims = decodeJwtClaims(jwt) ?: return Pair(false, "Token Non-JWT")
+        val exp = claims.optLong("exp", 0L)
+        if (exp <= 0L) return Pair(false, "Token Aktif")
+        val expMillis = exp * 1000L
+        val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(expMillis))
+        return if (expMillis < System.currentTimeMillis()) {
+            Pair(true, "Kedaluwarsa ($fmt)")
+        } else {
+            Pair(false, "Aktif s/d $fmt")
+        }
+    }
 
     fun getBaseUrl(context: Context): String {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -185,6 +221,7 @@ object VaultStorage {
 
         val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
         val xmlTokenRegex = Regex("""<string name="[^"]*(?:auth_token|access_token|jwt|user_token)[^"]*">([^<]{25,})</string>""", RegexOption.IGNORE_CASE)
+        val xmlDevRegex = Regex("""<string name="[^"]*device[^"]*">([0-9a-fA-F-]{16,})</string>""", RegexOption.IGNORE_CASE)
         val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
         val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
 
@@ -221,13 +258,21 @@ object VaultStorage {
             """.trimIndent()
 
             val (_, xmlDump) = runRootCommand(extractAndReadCmd)
-            val jwtMatch = jwtRegex.find(xmlDump)
-            val xmlTokMatch = xmlTokenRegex.find(xmlDump)
-            val token = jwtMatch?.value ?: xmlTokMatch?.groupValues?.getOrNull(1) ?: ""
+            val allJwts = jwtRegex.findAll(xmlDump).map { it.value }.distinct().toList()
+            val sortedJwts = allJwts.sortedBy { decodeJwtClaims(it)?.optLong("exp", Long.MAX_VALUE) ?: Long.MAX_VALUE }
+
+            val token = sortedJwts.firstOrNull() ?: xmlTokenRegex.find(xmlDump)?.groupValues?.getOrNull(1) ?: ""
+            val refToken = if (sortedJwts.size > 1) sortedJwts.last() else ""
 
             if (token.isNotBlank()) {
-                val phone = phoneRegex.find(xmlDump)?.value ?: "-"
-                val devId = uuidRegex.find(xmlDump)?.value ?: UUID.randomUUID().toString()
+                val claims = decodeJwtClaims(token)
+                val claimPhone = listOf("msisdn", "phone", "mobile").map { claims?.optString(it, "") ?: "" }.firstOrNull { it.isNotBlank() }
+                val phone = claimPhone ?: phoneRegex.find(xmlDump)?.value ?: "-"
+                val devId = extractDeviceIdFromJwt(token)
+                    ?: xmlDevRegex.find(xmlDump)?.groupValues?.getOrNull(1)
+                    ?: uuidRegex.find(xmlDump)?.value
+                    ?: UUID.randomUUID().toString()
+
                 upsertAccount(
                     context,
                     OvoAccount(
@@ -235,7 +280,8 @@ object VaultStorage {
                         label = label,
                         phone = phone,
                         deviceId = devId,
-                        authToken = token
+                        authToken = token,
+                        refreshToken = refToken
                     )
                 )
                 imported++
@@ -246,6 +292,6 @@ object VaultStorage {
             }
         }
 
-        return "Impor: $imported berhasil | $keystoreEncrypted terenkripsi Keystore | $emptyOrUnreadable kosong/format tak dikenal."
+        return "Impor: $imported berhasil | $keystoreEncrypted terenkripsi | $emptyOrUnreadable kosong."
     }
 }
