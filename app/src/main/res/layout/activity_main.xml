@@ -48,7 +48,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Backup Sesi OVO Aktif"
+                android:text="Backup / Impor Sesi OVO"
                 android:textColor="#F59E0B"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -74,6 +74,25 @@
                 android:text="Simpan / Backup Akun Sekarang"
                 android:textColor="#0F172A"
                 android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnImportBatchFolder"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#10B981"
+                android:text="Impor 1 Folder Induk (Banyak Akun Sekaligus)"
+                android:textColor="#0F172A"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnImportBackup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:backgroundTint="#334155"
+                android:text="Impor 1 File Arsip (.tar.gz / .zip)"
+                android:textColor="#F8FAFC" />
         </LinearLayout>
 
         <LinearLayout

@@ -12,6 +12,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,6 +29,41 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) {
             QrisAutoExecutor.prepareAndLaunchQris(this, uri) { msg ->
                 runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    private val pickBackupLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val rawName = etAccountAlias.text.toString().ifBlank { "impor_${System.currentTimeMillis() / 1000}" }
+            tvStatus.text = "Status: Mengimpor file backup sebagai $rawName..."
+            executor.execute {
+                val tempFile = File(cacheDir, "temp_import_archive")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    tempFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                val (ok, msg) = AccountBackupManager.importExternalBackup(tempFile, rawName)
+                runOnUiThread {
+                    tvStatus.text = "Status: $msg"
+                    if (ok) etAccountAlias.text.clear()
+                    refreshAccountList()
+                }
+            }
+        }
+    }
+
+    private val pickBatchFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            tvStatus.text = "Status: Memindai isi folder backup..."
+            executor.execute {
+                val (_, summary) = AccountBackupManager.importBatchFolder(uri) { progressMsg ->
+                    runOnUiThread { tvStatus.text = "Status: $progressMsg" }
+                }
+                runOnUiThread {
+                    tvStatus.text = "Status: $summary"
+                    Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
+                    refreshAccountList()
+                }
             }
         }
     }
@@ -66,6 +102,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<Button>(R.id.btnImportBatchFolder).setOnClickListener {
+            pickBatchFolderLauncher.launch(null)
+        }
+
+        findViewById<Button>(R.id.btnImportBackup).setOnClickListener {
+            pickBackupLauncher.launch(arrayOf("*/*"))
+        }
+
         findViewById<Button>(R.id.btnPickQris).setOnClickListener {
             pickQrisLauncher.launch("image/*")
         }
@@ -77,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             val hasRoot = AccountBackupManager.checkRoot()
             runOnUiThread {
                 tvStatus.text = if (hasRoot) {
-                    "Status: Root Aktif (Siap Backup & Auto QRIS)"
+                    "Status: Root Aktif (Siap Backup, Impor & Auto QRIS)"
                 } else {
                     "Status: Akses Root Ditolak! Izinkan di Magisk/KernelSU"
                 }
