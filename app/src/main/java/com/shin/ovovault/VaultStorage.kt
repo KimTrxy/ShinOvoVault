@@ -174,7 +174,6 @@ object VaultStorage {
         return candidates.firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
     }
 
-    // Memindai folder induk backup lama & mengekstrak JWT token / device_id dari shared_prefs
     fun importTokensFromBackupFolder(context: Context, treeUri: Uri): String {
         val parentPath = resolveTreeUriToPath(treeUri)
             ?: return "Gagal membaca path folder. Pastikan akses root diizinkan."
@@ -185,18 +184,48 @@ object VaultStorage {
         }
 
         val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
+        val xmlTokenRegex = Regex("""<string name="[^"]*(?:auth_token|access_token|jwt|user_token)[^"]*">([^<]{25,})</string>""", RegexOption.IGNORE_CASE)
         val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
         val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
 
         var imported = 0
-        var encryptedOrEmpty = 0
+        var keystoreEncrypted = 0
+        var emptyOrUnreadable = 0
+        val stageDir = "/data/local/tmp/shin_xml_stage"
 
         for (subDir in out.lines().map { it.trim() }.filter { it.isNotEmpty() }) {
             val label = subDir.substringAfterLast("/")
-            val (_, xmlDump) = runRootCommand("find ${escapeSingleQuotes(subDir)} -maxdepth 5 -name '*.xml' -exec cat {} + 2>/dev/null")
+            val qSub = escapeSingleQuotes(subDir)
+
+            val extractAndReadCmd = """
+                rm -rf "$stageDir" && mkdir -p "$stageDir" && \
+                for f in $qSub/*.tar.gz $qSub/*.tgz $qSub/*.tar; do
+                    [ -f "${'$'}f" ] && tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null
+                done; \
+                for f in $qSub/*.tar.zst $qSub/*.zst; do
+                    if [ -f "${'$'}f" ]; then
+                        if command -v zstd >/dev/null 2>&1; then
+                            zstd -dc "${'$'}f" | tar -xf - -C "$stageDir" 2>/dev/null
+                        elif [ -x /data/adb/magisk/busybox ]; then
+                            /data/adb/magisk/busybox zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                        fi
+                    fi
+                done; \
+                for f in $qSub/*.zip; do
+                    if [ -f "${'$'}f" ]; then
+                        unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || /data/adb/magisk/busybox unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null
+                    fi
+                done; \
+                find $qSub "$stageDir" -maxdepth 6 -name '*.xml' -exec cat {} + 2>/dev/null; \
+                rm -rf "$stageDir"
+            """.trimIndent()
+
+            val (_, xmlDump) = runRootCommand(extractAndReadCmd)
             val jwtMatch = jwtRegex.find(xmlDump)
-            if (jwtMatch != null) {
-                val token = jwtMatch.value
+            val xmlTokMatch = xmlTokenRegex.find(xmlDump)
+            val token = jwtMatch?.value ?: xmlTokMatch?.groupValues?.getOrNull(1) ?: ""
+
+            if (token.isNotBlank()) {
                 val phone = phoneRegex.find(xmlDump)?.value ?: "-"
                 val devId = uuidRegex.find(xmlDump)?.value ?: UUID.randomUUID().toString()
                 upsertAccount(
@@ -210,12 +239,13 @@ object VaultStorage {
                     )
                 )
                 imported++
+            } else if (xmlDump.contains("__androidx_security_crypto_encrypted_prefs")) {
+                keystoreEncrypted++
             } else {
-                encryptedOrEmpty++
+                emptyOrUnreadable++
             }
         }
 
-        return "Impor selesai: $imported akun berhasil diekstrak" +
-            if (encryptedOrEmpty > 0) " ($encryptedOrEmpty folder terenkripsi Keystore/kosong, silakan login via OTP)." else "."
+        return "Impor: $imported berhasil | $keystoreEncrypted terenkripsi Keystore | $emptyOrUnreadable kosong/format tak dikenal."
     }
 }
