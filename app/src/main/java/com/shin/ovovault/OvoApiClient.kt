@@ -21,7 +21,7 @@ object OvoApiClient {
     private const val OVO_APP_ID = "C7UMRSMFRZ46D9GW9IK7"
 
     private data class OtpSession(
-        val flow: String,
+        val isV2: Boolean,
         val refId: String,
         val phoneUsed: String,
         val baseUrl: String
@@ -30,16 +30,6 @@ object OvoApiClient {
     @Volatile
     private var lastOtpSession: OtpSession? = null
 
-    private fun toPlus62(raw: String): String {
-        val digits = raw.filter { it.isDigit() }
-        return when {
-            digits.startsWith("08") -> "+62" + digits.substring(1)
-            digits.startsWith("628") -> "+$digits"
-            digits.startsWith("8") -> "+62$digits"
-            else -> raw.trim()
-        }
-    }
-
     private fun toLocal08(raw: String): String {
         val digits = raw.filter { it.isDigit() }
         return when {
@@ -47,6 +37,20 @@ object OvoApiClient {
             digits.startsWith("8") -> "0$digits"
             else -> digits
         }
+    }
+
+    private fun toNoPlus62(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.startsWith("08") -> "62" + digits.substring(1)
+            digits.startsWith("8") -> "62$digits"
+            else -> digits
+        }
+    }
+
+    private fun toPlus62(raw: String): String {
+        val noPlus = toNoPlus62(raw)
+        return if (noPlus.startsWith("62")) "+$noPlus" else raw.trim()
     }
 
     private fun buildHeaders(context: Context, deviceId: String, authToken: String? = null): Request.Builder {
@@ -66,59 +70,61 @@ object OvoApiClient {
         return builder
     }
 
-    // Step 1: Coba beberapa variasi payload login2FA OVO sampai salah satu diterima
+    // Step 1: Prioritaskan v2.0 dengan format nomor lokal 08...
     fun requestOtp(context: Context, rawPhone: String, deviceId: String): Pair<Boolean, String> {
         val baseUrl = VaultStorage.getBaseUrl(context)
-        val plus62 = toPlus62(rawPhone)
         val local08 = toLocal08(rawPhone)
+        val noPlus62 = toNoPlus62(rawPhone)
+        val plus62 = toPlus62(rawPhone)
 
-        data class Variant(val flow: String, val url: String, val phone: String, val payload: JSONObject)
+        data class Variant(val name: String, val isV2: Boolean, val url: String, val phone: String, val payload: JSONObject)
 
         val variants = listOf(
             Variant(
-                flow = "v3_sms",
-                url = "$baseUrl/v3.0/api/auth/customer/login2FA",
-                phone = plus62,
-                payload = JSONObject().apply {
-                    put("msisdn", plus62)
-                    put("device_id", deviceId)
-                    put("channel_code", "SMS")
-                    put("otp_type", "SMS")
-                    put("push_notification_id", "")
-                }
-            ),
-            Variant(
-                flow = "v3_local",
-                url = "$baseUrl/v3.0/api/auth/customer/login2FA",
+                name = "v2_08",
+                isV2 = true,
+                url = "$baseUrl/v2.0/api/auth/customer/login2FA",
                 phone = local08,
                 payload = JSONObject().apply {
-                    put("msisdn", local08)
+                    put("mobile", local08)
+                    put("deviceId", deviceId)
+                }
+            ),
+            Variant(
+                name = "v2_62",
+                isV2 = true,
+                url = "$baseUrl/v2.0/api/auth/customer/login2FA",
+                phone = noPlus62,
+                payload = JSONObject().apply {
+                    put("mobile", noPlus62)
+                    put("deviceId", deviceId)
+                }
+            ),
+            Variant(
+                name = "v3_62",
+                isV2 = false,
+                url = "$baseUrl/v3.0/api/auth/customer/login2FA",
+                phone = noPlus62,
+                payload = JSONObject().apply {
+                    put("msisdn", noPlus62)
                     put("device_id", deviceId)
                     put("channel_code", "SMS")
                 }
             ),
             Variant(
-                flow = "v3_agw",
-                url = "https://agw.ovo.id/v3.0/api/auth/customer/login2FA",
+                name = "v3_plus62",
+                isV2 = false,
+                url = "$baseUrl/v3.0/api/auth/customer/login2FA",
                 phone = plus62,
                 payload = JSONObject().apply {
                     put("msisdn", plus62)
                     put("device_id", deviceId)
-                    put("channel_code", "OVO")
-                }
-            ),
-            Variant(
-                flow = "v2_legacy",
-                url = "$baseUrl/v2.0/api/auth/customer/login2FA",
-                phone = plus62,
-                payload = JSONObject().apply {
-                    put("mobile", plus62)
-                    put("deviceId", deviceId)
+                    put("channel_code", "SMS")
                 }
             )
         )
 
-        var lastError = "Semua variasi parameter ditolak"
+        val errors = mutableListOf<String>()
         for (v in variants) {
             val req = buildHeaders(context, deviceId)
                 .url(v.url)
@@ -133,21 +139,20 @@ object OvoApiClient {
                         val refId = json.optJSONObject("data")?.optString("otp_ref_id")
                             ?.ifBlank { null }
                             ?: json.optString("otp_ref_id", "ref_ok")
-                        val activeBase = v.url.substringBefore("/v2.0").substringBefore("/v3.0")
-                        lastOtpSession = OtpSession(v.flow, refId, v.phone, activeBase)
+                        lastOtpSession = OtpSession(v.isV2, refId, v.phone, baseUrl)
                         return Pair(true, refId)
                     } else {
-                        lastError = "[${v.flow}] HTTP ${res.code}: $respStr"
+                        errors.add("[${v.name}] HTTP ${res.code}: $respStr")
                     }
                 }
             } catch (e: Exception) {
-                lastError = "[${v.flow}] Error: ${e.message}"
+                errors.add("[${v.name}] Error: ${e.message}")
             }
         }
-        return Pair(false, lastError)
+        return Pair(false, errors.joinToString("\n"))
     }
 
-    // Step 2 & 3: Verifikasi OTP + PIN sesuai endpoint yang berhasil saat requestOtp
+    // Step 2 & 3: Verifikasi OTP + PIN menggunakan nomor & jalur yang berhasil saat requestOtp
     fun verifyOtpAndPin(
         context: Context,
         rawPhone: String,
@@ -157,14 +162,14 @@ object OvoApiClient {
         securityPin: String
     ): Triple<Boolean, String, String> {
         val session = lastOtpSession ?: OtpSession(
-            flow = "v3_sms",
+            isV2 = true,
             refId = otpRefId,
-            phoneUsed = toPlus62(rawPhone),
+            phoneUsed = toLocal08(rawPhone),
             baseUrl = VaultStorage.getBaseUrl(context)
         )
 
         return try {
-            if (session.flow == "v2_legacy") {
+            if (session.isV2) {
                 val otpBody = JSONObject().apply {
                     put("mobile", session.phoneUsed)
                     put("deviceId", deviceId)
@@ -217,7 +222,7 @@ object OvoApiClient {
 
                 val otpToken = client.newCall(otpReq).execute().use { res ->
                     val str = res.body?.string() ?: ""
-                    if (!res.isSuccessful) return Triple(false, "OTP Gagal (HTTP ${res.code}): $str", "")
+                    if (!res.isSuccessful) return Triple(false, "OTP v3 Gagal (HTTP ${res.code}): $str", "")
                     val j = JSONObject(str)
                     j.optJSONObject("data")?.optString("otp_token")
                         ?: j.optString("otp_token", "")
@@ -237,7 +242,7 @@ object OvoApiClient {
 
                 client.newCall(pinReq).execute().use { res ->
                     val str = res.body?.string() ?: ""
-                    if (!res.isSuccessful) return Triple(false, "PIN Gagal (HTTP ${res.code}): $str", "")
+                    if (!res.isSuccessful) return Triple(false, "PIN v3 Gagal (HTTP ${res.code}): $str", "")
                     val j = JSONObject(str)
                     val data = j.optJSONObject("data") ?: j
                     val authToken = data.optString("auth_token")
