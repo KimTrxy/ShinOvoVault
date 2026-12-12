@@ -187,9 +187,20 @@ object VaultStorage {
 
     fun upsertAccount(context: Context, account: OvoAccount) {
         val list = getAccounts(context)
-        val idx = list.indexOfFirst { it.id == account.id || it.label == account.label }
+        val idx = list.indexOfFirst {
+            it.id == account.id ||
+                (account.phone != "-" && it.phone == account.phone) ||
+                it.label == account.label
+        }
         if (idx >= 0) {
-            list[idx] = account
+            val existing = list[idx]
+            val mergedLabel = if (account.label.startsWith("OVO_") && !existing.label.startsWith("OVO_")) {
+                existing.label
+            } else {
+                account.label
+            }
+            val mergedRefresh = account.refreshToken.ifBlank { existing.refreshToken }
+            list[idx] = account.copy(id = existing.id, label = mergedLabel, refreshToken = mergedRefresh)
         } else {
             list.add(account)
         }
@@ -205,6 +216,17 @@ object VaultStorage {
         if (getActiveAccountId(context) == id) {
             setActiveAccountId(context, list.firstOrNull()?.id ?: "")
         }
+    }
+
+    fun deleteExpiredAccounts(context: Context): Int {
+        val all = getAccounts(context)
+        val activeOnly = all.filterNot { getTokenExpiryStatus(it.authToken).first }
+        val removed = all.size - activeOnly.size
+        saveAccounts(context, activeOnly)
+        if (activeOnly.none { it.id == getActiveAccountId(context) }) {
+            setActiveAccountId(context, activeOnly.firstOrNull()?.id ?: "")
+        }
+        return removed
     }
 
     fun getActiveAccountId(context: Context): String {
@@ -267,6 +289,190 @@ object VaultStorage {
         return candidates.firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
     }
 
+    private fun unescapeXmlText(raw: String): String {
+        return raw
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+    }
+
+    private fun parseAccountFromRawDump(rawInput: String, fallbackLabel: String): OvoAccount? {
+        val rawDump = unescapeXmlText(rawInput)
+        val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
+        val keyedEntryRegex = Regex("""<string name="([^"]+)">([^<]+)</string>""")
+        val jsonKvRegex = Regex(""""([^"]+)"\s*:\s*"([^"]{12,})"""")
+        val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
+        val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
+
+        var explicitAuth = ""
+        var explicitRefresh = ""
+        var explicitDevId = ""
+
+        val pairs = mutableListOf<Pair<String, String>>()
+        keyedEntryRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
+        jsonKvRegex.findAll(rawDump).forEach { pairs.add(Pair(it.groupValues[1], it.groupValues[2])) }
+
+        for ((rawKey, rawVal) in pairs) {
+            val k = rawKey.lowercase()
+            val v = rawVal.trim()
+            if ((k.contains("refresh") || k == "rt" || k == "r_token") && v.length >= 16) {
+                explicitRefresh = v
+            }
+            if ((k.contains("auth_token") || k.contains("access_token") || k == "token" || k == "user_token" || k == "jwt") && v.length > 20) {
+                explicitAuth = v
+            }
+            if (k.contains("device") && v.length >= 16) {
+                explicitDevId = v
+            }
+        }
+
+        val candidateJwts = jwtRegex.findAll(rawDump)
+            .map { it.value }
+            .distinct()
+            .filterNot { isLikelyThirdPartyJwt(it) }
+            .sortedByDescending { decodeJwtClaims(it)?.optLong("exp", 0L) ?: 0L }
+            .toList()
+
+        val token = explicitAuth.ifBlank { candidateJwts.firstOrNull() ?: "" }
+        if (token.isBlank()) return null
+
+        val refToken = explicitRefresh.ifBlank {
+            candidateJwts.firstOrNull { it != token } ?: ""
+        }
+
+        val claims = decodeJwtClaims(token)
+        val claimPhone = listOf("msisdn", "phone", "mobile")
+            .map { claims?.optString(it, "") ?: "" }
+            .firstOrNull { it.isNotBlank() }
+        val phone = claimPhone ?: phoneRegex.find(rawDump)?.value ?: "-"
+        val devId = extractDeviceIdFromJwt(token)
+            ?: explicitDevId.ifBlank { null }
+            ?: uuidRegex.find(rawDump)?.value
+            ?: UUID.randomUUID().toString()
+
+        val finalLabel = if (fallbackLabel.startsWith("OVO_") && phone != "-") {
+            "OVO_$phone"
+        } else {
+            fallbackLabel
+        }
+
+        return OvoAccount(
+            id = UUID.randomUUID().toString(),
+            label = finalLabel,
+            phone = phone,
+            deviceId = devId,
+            authToken = token,
+            refreshToken = refToken
+        )
+    }
+
+    // Restore 1 folder backup akun langsung ke /data/data/ovo.id agar APK resmi auto-refresh sesi tanpa OTP
+    fun restoreFolderToOfficialOvo(context: Context, folderUri: Uri): Pair<Boolean, String> {
+        val srcPath = resolveTreeUriToPath(folderUri)
+            ?: return Pair(false, "Gagal membaca path folder backup.")
+
+        val targetDir = listOf("/data/data/ovo.id", "/data/user/0/ovo.id")
+            .firstOrNull { runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0 }
+            ?: return Pair(false, "Aplikasi OVO resmi (ovo.id) belum terpasang di HP ini.")
+
+        val qSrc = escapeSingleQuotes(srcPath)
+        val qTarget = escapeSingleQuotes(targetDir)
+        val stageDir = "/data/local/tmp/shin_ovo_restore_stage"
+
+        val restoreCmd = """
+            am force-stop ovo.id && \
+            pm clear ovo.id >/dev/null 2>&1 && \
+            rm -rf "$stageDir" && mkdir -p "$stageDir" && \
+            for f in $qSrc/*.tar.gz $qSrc/*.tgz $qSrc/*.tar; do
+                [ -f "${'$'}f" ] && tar -xf "${'$'}f" -C "$stageDir" 2>/dev/null
+            done; \
+            for f in $qSrc/*.tar.zst $qSrc/*.zst; do
+                if [ -f "${'$'}f" ]; then
+                    if command -v zstd >/dev/null 2>&1; then
+                        zstd -dc "${'$'}f" | tar -xf - -C "$stageDir" 2>/dev/null
+                    elif [ -x /data/adb/magisk/busybox ]; then
+                        /data/adb/magisk/busybox zstd -dc "${'$'}f" 2>/dev/null | tar -xf - -C "$stageDir" 2>/dev/null
+                    fi
+                fi
+            done; \
+            for f in $qSrc/*.zip; do
+                if [ -f "${'$'}f" ]; then
+                    unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || /data/adb/magisk/busybox unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null
+                fi
+            done; \
+            for sub in shared_prefs databases files; do
+                if [ -d $qSrc/${'$'}sub ]; then
+                    rm -rf $qTarget/${'$'}sub && cp -a $qSrc/${'$'}sub $qTarget/
+                elif [ -d "$stageDir/${'$'}sub" ]; then
+                    rm -rf $qTarget/${'$'}sub && cp -a "$stageDir/${'$'}sub" $qTarget/
+                elif [ -d "$stageDir/data/data/ovo.id/${'$'}sub" ]; then
+                    rm -rf $qTarget/${'$'}sub && cp -a "$stageDir/data/data/ovo.id/${'$'}sub" $qTarget/
+                fi
+            done; \
+            uid=${'$'}(stat -c '%u' $qTarget 2>/dev/null); \
+            if [ -n "${'$'}uid" ]; then
+                chown -R "${'$'}uid:${'$'}uid" $qTarget/shared_prefs $qTarget/databases $qTarget/files 2>/dev/null
+            fi; \
+            restorecon -RF $qTarget 2>/dev/null; \
+            rm -rf "$stageDir"; \
+            monkey -p ovo.id -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+        """.trimIndent()
+
+        val (code, out) = runRootCommand(restoreCmd)
+        val folderName = srcPath.substringAfterLast("/")
+        return if (code == 0) {
+            Pair(true, "Backup '$folderName' dipulihkan ke ovo.id! Tunggu OVO terbuka & refresh otomatis, lalu tekan 'Tarik Sesi Baru'.")
+        } else {
+            Pair(false, "Gagal restore ke ovo.id: $out")
+        }
+    }
+
+    fun harvestFromOfficialOvoApp(
+        context: Context,
+        customLabel: String,
+        resetOfficialAppAfter: Boolean
+    ): Pair<Boolean, String> {
+        val candidateDirs = listOf(
+            "/data/data/ovo.id",
+            "/data/user/0/ovo.id",
+            "/data/user/999/ovo.id",
+            "/data/user/10/ovo.id"
+        )
+        val existingDirs = candidateDirs.filter {
+            runRootCommand("[ -d ${escapeSingleQuotes(it)} ]").first == 0
+        }
+        if (existingDirs.isEmpty()) {
+            return Pair(false, "Folder data aplikasi ovo.id tidak ditemukan atau akses root ditolak.")
+        }
+
+        val dumpCmd = existingDirs.joinToString("; ") { dir ->
+            val qDir = escapeSingleQuotes(dir)
+            """
+                find $qDir/shared_prefs $qDir/databases $qDir/files -maxdepth 4 -type f -size -2M 2>/dev/null | while IFS= read -r f; do
+                    tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+                    echo ""
+                done
+            """.trimIndent()
+        }
+
+        val (_, rawDump) = runRootCommand(dumpCmd)
+        val label = customLabel.trim().ifBlank { "OVO_${System.currentTimeMillis() % 100000}" }
+        val parsed = parseAccountFromRawDump(rawDump, label)
+            ?: return Pair(false, "Token tidak ditemukan di data ovo.id (pastikan OVO sudah terbuka di beranda).")
+
+        upsertAccount(context, parsed)
+        setActiveAccountId(context, parsed.id)
+
+        if (resetOfficialAppAfter) {
+            runRootCommand("am force-stop ovo.id; pm clear ovo.id")
+        }
+
+        val resetNote = if (resetOfficialAppAfter) " & data ovo.id di-reset." else "."
+        return Pair(true, "Berhasil tarik sesi '${parsed.label}' (${parsed.phone})$resetNote")
+    }
+
     fun importTokensFromBackupFolder(context: Context, treeUri: Uri): String {
         val parentPath = resolveTreeUriToPath(treeUri)
             ?: return "Gagal membaca path folder. Pastikan akses root diizinkan."
@@ -276,12 +482,8 @@ object VaultStorage {
             return "Tidak ditemukan subfolder akun di dalam folder tersebut."
         }
 
-        val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
-        val keyedEntryRegex = Regex("""<string name="([^"]+)">([^<]+)</string>""")
-        val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
-        val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
-
         var imported = 0
+        var withRefresh = 0
         var keystoreEncrypted = 0
         var emptyOrUnreadable = 0
         val stageDir = "/data/local/tmp/shin_xml_stage"
@@ -309,68 +511,27 @@ object VaultStorage {
                         unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null || /data/adb/magisk/busybox unzip -qo "${'$'}f" -d "$stageDir" 2>/dev/null
                     fi
                 done; \
-                find $qSub "$stageDir" -maxdepth 6 -name '*.xml' -exec cat {} + 2>/dev/null; \
+                find $qSub "$stageDir" -maxdepth 6 \( -name '*.xml' -o -name '*.db' -o -name '*.json' -o -name '*.preferences_pb' \) -type f 2>/dev/null | while IFS= read -r f; do
+                    tr -cd '\11\12\15\40-\176' < "${'$'}f" 2>/dev/null
+                    echo ""
+                done; \
                 rm -rf "$stageDir"
             """.trimIndent()
 
-            val (_, xmlDump) = runRootCommand(extractAndReadCmd)
+            val (_, rawDump) = runRootCommand(extractAndReadCmd)
+            val parsed = parseAccountFromRawDump(rawDump, label)
 
-            var explicitAuth = ""
-            var explicitRefresh = ""
-            var explicitDevId = ""
-
-            for (m in keyedEntryRegex.findAll(xmlDump)) {
-                val k = m.groupValues[1].lowercase()
-                val v = m.groupValues[2].trim()
-                if (k.contains("refresh") && v.length > 20) explicitRefresh = v
-                if ((k.contains("auth_token") || k.contains("access_token") || k == "token" || k == "user_token") && v.length > 20) {
-                    explicitAuth = v
-                }
-                if (k.contains("device") && v.length >= 16) explicitDevId = v
-            }
-
-            val candidateJwts = jwtRegex.findAll(xmlDump)
-                .map { it.value }
-                .distinct()
-                .filterNot { isLikelyThirdPartyJwt(it) }
-                .sortedByDescending { decodeJwtClaims(it)?.optLong("exp", 0L) ?: 0L }
-                .toList()
-
-            val token = explicitAuth.ifBlank { candidateJwts.firstOrNull() ?: "" }
-            val refToken = explicitRefresh.ifBlank {
-                candidateJwts.firstOrNull { it != token } ?: ""
-            }
-
-            if (token.isNotBlank()) {
-                val claims = decodeJwtClaims(token)
-                val claimPhone = listOf("msisdn", "phone", "mobile")
-                    .map { claims?.optString(it, "") ?: "" }
-                    .firstOrNull { it.isNotBlank() }
-                val phone = claimPhone ?: phoneRegex.find(xmlDump)?.value ?: "-"
-                val devId = extractDeviceIdFromJwt(token)
-                    ?: explicitDevId.ifBlank { null }
-                    ?: uuidRegex.find(xmlDump)?.value
-                    ?: UUID.randomUUID().toString()
-
-                upsertAccount(
-                    context,
-                    OvoAccount(
-                        id = UUID.randomUUID().toString(),
-                        label = label,
-                        phone = phone,
-                        deviceId = devId,
-                        authToken = token,
-                        refreshToken = refToken
-                    )
-                )
+            if (parsed != null) {
+                if (parsed.refreshToken.isNotBlank()) withRefresh++
+                upsertAccount(context, parsed)
                 imported++
-            } else if (xmlDump.contains("__androidx_security_crypto_encrypted_prefs")) {
+            } else if (rawDump.contains("__androidx_security_crypto_encrypted_prefs")) {
                 keystoreEncrypted++
             } else {
                 emptyOrUnreadable++
             }
         }
 
-        return "Impor: $imported berhasil | $keystoreEncrypted terenkripsi | $emptyOrUnreadable kosong."
+        return "Impor: $imported akun ($withRefresh punya RefreshToken) | $keystoreEncrypted Keystore | $emptyOrUnreadable kosong."
     }
 }

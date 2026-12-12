@@ -57,7 +57,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Tambah / Cadangkan Akun OVO"
+                android:text="Pulihkan / Impor Akun Tanpa OTP"
                 android:textColor="#F59E0B"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -68,7 +68,27 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:backgroundTint="#10B981"
-                android:text="Ekstrak Token dari Folder Backup Lama"
+                android:text="1. Ekstrak Massal dari Folder Induk Backup"
+                android:textColor="#0F172A"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnRestoreToOfficial"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#8B5CF6"
+                android:text="2. Restore 1 Folder Akun ke OVO Resmi (Auto-Refresh)"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnHarvestOfficial"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#F59E0B"
+                android:text="3. Tarik Sesi Aktif dari APK OVO Resmi"
                 android:textColor="#0F172A"
                 android:textStyle="bold" />
 
@@ -161,13 +181,23 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/btnClearExpired"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:backgroundTint="#991B1B"
+                android:text="Hapus Expired"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+
+            <Button
                 android:id="@+id/btnCheckAllBalances"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:backgroundTint="#F59E0B"
-                android:text="Refresh &amp; Cek Semua"
+                android:text="Refresh &amp; Cek"
                 android:textColor="#0F172A"
-                android:textSize="12sp"
+                android:textSize="11sp"
                 android:textStyle="bold" />
         </LinearLayout>
 

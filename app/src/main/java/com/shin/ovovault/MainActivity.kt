@@ -52,6 +52,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val restoreSingleFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            tvStatus.text = "Status: Memulihkan folder backup ke ovo.id..."
+            executor.execute {
+                val (ok, msg) = VaultStorage.restoreFolderToOfficialOvo(this, uri)
+                runOnUiThread {
+                    tvStatus.text = "Status: $msg"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private val pickBackupFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             tvStatus.text = "Status: Memindai token dari folder backup..."
