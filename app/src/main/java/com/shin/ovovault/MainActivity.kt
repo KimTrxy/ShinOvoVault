@@ -36,11 +36,13 @@ class MainActivity : AppCompatActivity() {
             }
             tvStatus.text = "Status: Membaca kode QRIS dari gambar..."
             executor.execute {
-                val parsed = QrisParser.decodeFromUri(this, uri)
+                val scanResult = QrisParser.decodeFromUri(this, uri)
                 runOnUiThread {
+                    val parsed = scanResult.qris
                     if (parsed == null) {
-                        tvStatus.text = "Status: Gambar bukan kode QRIS yang valid."
-                        Toast.makeText(this, "QRIS tidak terbaca!", Toast.LENGTH_SHORT).show()
+                        val err = scanResult.errorMessage ?: "QRIS tidak terbaca!"
+                        tvStatus.text = "Status: $err"
+                        Toast.makeText(this, err, Toast.LENGTH_LONG).show()
                     } else {
                         tvStatus.text = "Status: QRIS terbaca (${parsed.merchantName})"
                         showQrisConfirmDialog(activeAcc, parsed)
