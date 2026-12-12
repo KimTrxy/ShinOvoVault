@@ -51,47 +51,55 @@ object OvoApiClient {
 
         val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(account.authToken) ?: account.deviceId
         val baseUrl = VaultStorage.getBaseUrl(context)
+        val urls = listOf(
+            "$baseUrl/v3.0/api/auth/customer/refreshToken",
+            "https://agw.ovo.id/v3.0/api/auth/customer/refreshToken"
+        ).distinct()
+
         val body = JSONObject().apply {
             put("refresh_token", ref)
             put("device_id", effectiveDevId)
         }
 
-        val req = buildHeaders(context, effectiveDevId, ref, useBearerPrefix = true)
-            .url("$baseUrl/v3.0/api/auth/customer/refreshToken")
-            .post(body.toString().toRequestBody(JSON_MEDIA))
-            .build()
+        for (url in urls) {
+            val req = buildHeaders(context, effectiveDevId, ref, useBearerPrefix = true)
+                .url(url)
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
 
-        return try {
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return null
-                val j = JSONObject(res.body?.string() ?: "")
-                val d = j.optJSONObject("data") ?: j
-                val newAuth = d.optString("auth_token").ifBlank { d.optString("access_token") }
-                val newRef = d.optString("refresh_token").ifBlank { ref }
-                if (newAuth.isBlank()) return null
-                val updated = account.copy(deviceId = effectiveDevId, authToken = newAuth, refreshToken = newRef)
-                VaultStorage.upsertAccount(context, updated)
-                updated
-            }
-        } catch (_: Exception) {
-            null
+            try {
+                client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val j = JSONObject(res.body?.string() ?: "")
+                        val d = j.optJSONObject("data") ?: j
+                        val newAuth = d.optString("auth_token").ifBlank { d.optString("access_token") }
+                        val newRef = d.optString("refresh_token").ifBlank { ref }
+                        if (newAuth.isNotBlank()) {
+                            val updated = account.copy(deviceId = effectiveDevId, authToken = newAuth, refreshToken = newRef)
+                            VaultStorage.upsertAccount(context, updated)
+                            return updated
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
         }
+        return null
     }
 
-    // Cek Saldo OVO Cash & OVO Points (coba header raw JWT dulu baru Bearer)
     fun fetchBalance(context: Context, account: OvoAccount): Triple<Boolean, String, String> {
         val effectiveDevId = VaultStorage.extractDeviceIdFromJwt(account.authToken) ?: account.deviceId
         val customBase = VaultStorage.getBaseUrl(context)
 
-        data class Attempt(val url: String, val bearer: Boolean)
+        data class Attempt(val label: String, val url: String, val bearer: Boolean)
         val attempts = listOf(
-            Attempt("$customBase/wallet/inquiry", false),
-            Attempt("$customBase/wallet/inquiry", true),
-            Attempt("https://agw.ovo.id/wallet/inquiry", true)
+            Attempt("front_raw", "$customBase/v1.0/api/front/", false),
+            Attempt("inquiry_raw", "$customBase/wallet/inquiry", false),
+            Attempt("inquiry_bearer", "$customBase/wallet/inquiry", true),
+            Attempt("agw_v2_bearer", "https://agw.ovo.id/wallet/v2/inquiry", true),
+            Attempt("agw_v1_bearer", "https://agw.ovo.id/api/v1/wallet/inquiry", true)
         )
 
-        var lastCode = 0
-        var lastBody = ""
+        var lastSummary = ""
 
         for (att in attempts) {
             val req = buildHeaders(context, effectiveDevId, account.authToken, useBearerPrefix = att.bearer)
@@ -102,50 +110,50 @@ object OvoApiClient {
             try {
                 client.newCall(req).execute().use { res ->
                     val str = res.body?.string() ?: ""
-                    lastCode = res.code
-                    lastBody = str
                     if (res.isSuccessful) {
                         return parseWalletResponse(str, account.ovoPoints)
+                    } else {
+                        lastSummary = "[${att.label}] HTTP ${res.code}: ${str.take(140)}"
                     }
                 }
             } catch (e: Exception) {
-                lastBody = e.message ?: "Error koneksi"
+                lastSummary = "[${att.label}] Error: ${e.message}"
             }
         }
 
-        // Jika 401 dan ada refresh_token, coba perbarui token lalu ulangi
-        if (lastCode == 401) {
-            val refreshed = refreshTokenIfPossible(context, account)
-            if (refreshed != null) {
-                val retryReq = buildHeaders(context, effectiveDevId, refreshed.authToken, useBearerPrefix = false)
-                    .url("$customBase/wallet/inquiry")
+        // Coba perbarui sesi lewat refresh_token jika tersedia
+        val refreshed = refreshTokenIfPossible(context, account)
+        if (refreshed != null) {
+            for (att in attempts.take(3)) {
+                val req = buildHeaders(context, effectiveDevId, refreshed.authToken, useBearerPrefix = att.bearer)
+                    .url(att.url)
                     .get()
                     .build()
                 try {
-                    client.newCall(retryReq).execute().use { res ->
+                    client.newCall(req).execute().use { res ->
                         val str = res.body?.string() ?: ""
                         if (res.isSuccessful) return parseWalletResponse(str, refreshed.ovoPoints)
                     }
                 } catch (_: Exception) {}
             }
-            val (isExp, expText) = VaultStorage.getTokenExpiryStatus(account.authToken)
-            val reason = if (isExp) "Token sesi sudah $expText" else "HTTP 401 ($expText): $lastBody"
-            return Triple(false, reason, account.ovoPoints)
         }
 
-        return Triple(false, "HTTP $lastCode: $lastBody", account.ovoPoints)
+        val jwtDiag = VaultStorage.getJwtDiagnosticInfo(account.authToken)
+        return Triple(false, "$lastSummary ($jwtDiag)", account.ovoPoints)
     }
 
     private fun parseWalletResponse(str: String, fallbackPoints: String): Triple<Boolean, String, String> {
         val json = JSONObject(str)
-        val data = json.optJSONObject("data") ?: json
+        val root = json.optJSONObject("data") ?: json
+        val balanceContainer = root.optJSONObject("balance") ?: root
+
         var cashBalance = 0L
         var pointsBalance = 0L
 
-        val keys = data.keys()
+        val keys = balanceContainer.keys()
         while (keys.hasNext()) {
             val k = keys.next()
-            val wallet = data.optJSONObject(k) ?: continue
+            val wallet = balanceContainer.optJSONObject(k) ?: continue
             val type = wallet.optString("card_type", k)
             val bal = wallet.optLong("card_balance", 0L)
             if (type.contains("CASH", true) || k == "001") cashBalance = bal
@@ -157,7 +165,6 @@ object OvoApiClient {
         return Triple(true, formattedCash, formattedPoints)
     }
 
-    // Eksekusi Bayar QRIS
     fun payQris(
         context: Context,
         account: OvoAccount,
@@ -194,37 +201,8 @@ object OvoApiClient {
         }
     }
 
-    // Placeholder OTP flow (tetap tersedia untuk endpoint custom)
     fun requestOtp(context: Context, rawPhone: String, deviceId: String): Pair<Boolean, String> {
-        val digits = rawPhone.filter { it.isDigit() }
-        val plus62 = when {
-            digits.startsWith("08") -> "+62" + digits.substring(1)
-            digits.startsWith("628") -> "+$digits"
-            digits.startsWith("8") -> "+62$digits"
-            else -> rawPhone.trim()
-        }
-        val payload = JSONObject().apply {
-            put("msisdn", plus62)
-            put("device_id", deviceId)
-            put("channel_code", "OVO")
-        }
-        val req = buildHeaders(context, deviceId)
-            .url("${VaultStorage.getBaseUrl(context)}/v3.0/api/auth/customer/login2FA")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        return try {
-            client.newCall(req).execute().use { res ->
-                val respStr = res.body?.string() ?: ""
-                if (res.isSuccessful) {
-                    val refId = JSONObject(respStr).optJSONObject("data")?.optString("otp_ref_id") ?: "ref_ok"
-                    Pair(true, refId)
-                } else {
-                    Pair(false, "HTTP ${res.code}: $respStr")
-                }
-            }
-        } catch (e: Exception) {
-            Pair(false, "Error: ${e.message}")
-        }
+        return Pair(false, "Gunakan Impor Folder Backup atau Input Token Manual")
     }
 
     fun verifyOtpAndPin(

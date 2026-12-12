@@ -43,6 +43,24 @@ object VaultStorage {
         }
     }
 
+    private fun isLikelyThirdPartyJwt(jwt: String): Boolean {
+        val claims = decodeJwtClaims(jwt) ?: return false
+        val iss = claims.optString("iss", "").lowercase()
+        val aud = claims.optString("aud", "").lowercase()
+        val blocked = listOf("firebase", "google", "sentry", "appsflyer", "adjust", "onesignal", "braze")
+        return blocked.any { iss.contains(it) || aud.contains(it) }
+    }
+
+    fun getJwtDiagnosticInfo(jwt: String): String {
+        val claims = decodeJwtClaims(jwt) ?: return "Non-JWT"
+        val iss = claims.optString("iss", "-").take(24)
+        val exp = claims.optLong("exp", 0L)
+        val expStr = if (exp > 0L) {
+            SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault()).format(Date(exp * 1000L))
+        } else "-"
+        return "iss=$iss, exp=$expStr"
+    }
+
     fun extractDeviceIdFromJwt(jwt: String): String? {
         val claims = decodeJwtClaims(jwt) ?: return null
         return listOf("did", "device_id", "deviceId", "uuid")
@@ -130,7 +148,7 @@ object VaultStorage {
 
     fun upsertAccount(context: Context, account: OvoAccount) {
         val list = getAccounts(context)
-        val idx = list.indexOfFirst { it.id == account.id || (account.phone != "-" && it.phone == account.phone) }
+        val idx = list.indexOfFirst { it.id == account.id || it.label == account.label }
         if (idx >= 0) {
             list[idx] = account
         } else {
@@ -220,8 +238,7 @@ object VaultStorage {
         }
 
         val jwtRegex = Regex("""eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}""")
-        val xmlTokenRegex = Regex("""<string name="[^"]*(?:auth_token|access_token|jwt|user_token)[^"]*">([^<]{25,})</string>""", RegexOption.IGNORE_CASE)
-        val xmlDevRegex = Regex("""<string name="[^"]*device[^"]*">([0-9a-fA-F-]{16,})</string>""", RegexOption.IGNORE_CASE)
+        val keyedEntryRegex = Regex("""<string name="([^"]+)">([^<]+)</string>""")
         val phoneRegex = Regex("""(?:\+62|62|0)8[1-9][0-9]{7,10}""")
         val uuidRegex = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
 
@@ -258,18 +275,42 @@ object VaultStorage {
             """.trimIndent()
 
             val (_, xmlDump) = runRootCommand(extractAndReadCmd)
-            val allJwts = jwtRegex.findAll(xmlDump).map { it.value }.distinct().toList()
-            val sortedJwts = allJwts.sortedBy { decodeJwtClaims(it)?.optLong("exp", Long.MAX_VALUE) ?: Long.MAX_VALUE }
 
-            val token = sortedJwts.firstOrNull() ?: xmlTokenRegex.find(xmlDump)?.groupValues?.getOrNull(1) ?: ""
-            val refToken = if (sortedJwts.size > 1) sortedJwts.last() else ""
+            var explicitAuth = ""
+            var explicitRefresh = ""
+            var explicitDevId = ""
+
+            for (m in keyedEntryRegex.findAll(xmlDump)) {
+                val k = m.groupValues[1].lowercase()
+                val v = m.groupValues[2].trim()
+                if (k.contains("refresh") && v.length > 20) explicitRefresh = v
+                if ((k.contains("auth_token") || k.contains("access_token") || k == "token" || k == "user_token") && v.length > 20) {
+                    explicitAuth = v
+                }
+                if (k.contains("device") && v.length >= 16) explicitDevId = v
+            }
+
+            // Ambil semua JWT non-SDK dan urutkan dari exp PALING BARU (descending)
+            val candidateJwts = jwtRegex.findAll(xmlDump)
+                .map { it.value }
+                .distinct()
+                .filterNot { isLikelyThirdPartyJwt(it) }
+                .sortedByDescending { decodeJwtClaims(it)?.optLong("exp", 0L) ?: 0L }
+                .toList()
+
+            val token = explicitAuth.ifBlank { candidateJwts.firstOrNull() ?: "" }
+            val refToken = explicitRefresh.ifBlank {
+                candidateJwts.firstOrNull { it != token } ?: ""
+            }
 
             if (token.isNotBlank()) {
                 val claims = decodeJwtClaims(token)
-                val claimPhone = listOf("msisdn", "phone", "mobile").map { claims?.optString(it, "") ?: "" }.firstOrNull { it.isNotBlank() }
+                val claimPhone = listOf("msisdn", "phone", "mobile")
+                    .map { claims?.optString(it, "") ?: "" }
+                    .firstOrNull { it.isNotBlank() }
                 val phone = claimPhone ?: phoneRegex.find(xmlDump)?.value ?: "-"
                 val devId = extractDeviceIdFromJwt(token)
-                    ?: xmlDevRegex.find(xmlDump)?.groupValues?.getOrNull(1)
+                    ?: explicitDevId.ifBlank { null }
                     ?: uuidRegex.find(xmlDump)?.value
                     ?: UUID.randomUUID().toString()
 
