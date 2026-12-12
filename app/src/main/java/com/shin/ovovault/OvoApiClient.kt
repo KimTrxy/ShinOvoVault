@@ -17,7 +17,8 @@ object OvoApiClient {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val JSON_MEDIA = "application/json; charset=UTF-8".toMediaType()
+    private const val OVO_APP_ID = "C7UMRSMFRZ46D9GW9IK7"
 
     private fun normalizePhone(raw: String): String {
         val digits = raw.filter { it.isDigit() }
@@ -32,13 +33,14 @@ object OvoApiClient {
     private fun buildHeaders(context: Context, deviceId: String, authToken: String? = null): Request.Builder {
         val appVer = VaultStorage.getAppVersion(context)
         val builder = Request.Builder()
+            .header("app-id", OVO_APP_ID)
             .header("App-Version", appVer)
             .header("OS", "Android")
             .header("OS-Version", "14")
             .header("Device-Id", deviceId)
-            .header("User-Agent", "OVO/$appVer (Android; Mobile)")
+            .header("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 14; Pixel 7 Build/UP1A.231005.007)")
             .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json; charset=UTF-8")
         if (!authToken.isNullOrBlank()) {
             builder.header("Authorization", if (authToken.startsWith("Bearer ")) authToken else "Bearer $authToken")
         }
@@ -52,7 +54,6 @@ object OvoApiClient {
         val bodyJson = JSONObject().apply {
             put("msisdn", phone)
             put("device_id", deviceId)
-            put("channel_code", "OVO")
         }
 
         val req = buildHeaders(context, deviceId)
@@ -115,6 +116,7 @@ object OvoApiClient {
                 put("device_id", deviceId)
                 put("otp_token", otpToken)
                 put("security_code", securityPin.trim())
+                put("app_version", VaultStorage.getAppVersion(context))
             }
 
             val pinReq = buildHeaders(context, deviceId)
@@ -155,7 +157,7 @@ object OvoApiClient {
             client.newCall(req).execute().use { res ->
                 val str = res.body?.string() ?: ""
                 if (!res.isSuccessful) {
-                    return Triple(false, "HTTP ${res.code}: Sesi kedaluwarsa / ditolak WAF", account.ovoPoints)
+                    return Triple(false, "HTTP ${res.code}: $str", account.ovoPoints)
                 }
                 val json = JSONObject(str)
                 val data = json.optJSONObject("data") ?: json

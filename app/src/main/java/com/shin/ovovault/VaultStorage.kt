@@ -34,7 +34,7 @@ object VaultStorage {
 
     fun getAppVersion(context: Context): String {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_APP_VERSION, "3.118.0") ?: "3.118.0"
+            .getString(KEY_APP_VERSION, "3.128.0") ?: "3.128.0"
     }
 
     fun saveApiConfig(context: Context, baseUrl: String, appVersion: String) {
